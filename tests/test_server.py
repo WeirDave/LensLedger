@@ -2487,6 +2487,13 @@ class ServerWorkflowTests(unittest.TestCase):
         self.assertIn("Tags are being written", json.loads(refused.exception.read())["error"])
         self.assertFalse(handler.publish_lock.locked())
 
+    def test_publishing_names_during_a_tag_check_says_it_is_a_check(self):
+        handler = self.photo_search.SearchHandler
+        with patch.object(handler, "write_tags_job", {"state": "running", "phase": "checking"}):
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                self.post("/api/publish/run", {})
+        self.assertIn("being checked", json.loads(refused.exception.read())["error"])
+
     def test_two_tag_runs_cannot_both_start_while_the_first_is_still_preparing(self):
         handler = self.photo_search.SearchHandler
         entered, release = threading.Event(), threading.Event()

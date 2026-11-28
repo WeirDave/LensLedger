@@ -6,6 +6,12 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.56.0 — 2026-11-28
+
+- **Write all tags** on the Publish photos page checked every tagged photo first, then asked before writing, showing how many photos needed writing and how many were already up to date. **Stop checking** ended the check.
+- Progress during the write counted only the photos that needed writing, not every tagged photo.
+- The disk space needed for safety copies included photos that had been written before and were about to be rewritten. Earlier versions counted only photos never written, and could report far less than a run used.
+
 ## 1.55.2 — 2026-11-28
 
 - Changes that updated many photos at once became much faster in a large library: adding a tag to **Every photo in this folder**, renaming or merging people, and the scan that read photo file tags again after an update.

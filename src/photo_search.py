@@ -985,6 +985,7 @@ ACTION_LABELS = {
     "/api/classify/start": "Classify photos",
     "/api/classify/cancel": "Classify photos — stop requested",
     "/api/write-tags": "Write tags to one photo",
+    "/api/write-tags/check": "Check which photos need tags written",
     "/api/write-tags/batch": "Write all tags",
     "/api/write-tags/cancel": "Write all tags — stop requested",
     "/api/publish": "Publish metadata to one photo",
@@ -1267,7 +1268,7 @@ def describe_action_scope(route: str, body: dict) -> str:
                      else "photos not yet read")
         if body.get("since"):
             parts.append(f"from {body['since']} onwards")
-    elif route == "/api/write-tags/batch":
+    elif route in ("/api/write-tags/check", "/api/write-tags/batch"):
         scope = str(body.get("scope", "all"))
         parts.append({"all": "every photo with tags", "classified": "auto-classified photos only",
                       "people": "photos with confirmed people only"}.get(scope, scope))
@@ -2107,6 +2108,9 @@ class SearchHandler(BaseHTTPRequestHandler):
     write_tags_lock = threading.Lock()
     write_tags_job: dict[str, object] = {"state": "idle", "message": ""}
     write_tags_cancel = threading.Event()
+    # The photos the last check found to need writing, held until the run is
+    # confirmed or declined.
+    write_tags_plan: dict[str, object] | None = None
     scan_all_lock = threading.Lock()
     scan_all_job: dict[str, object] = {"state": "idle", "message": ""}
     scan_all_cancel = threading.Event()
@@ -2536,6 +2540,8 @@ class SearchHandler(BaseHTTPRequestHandler):
                 return self.clear_photo_backups(body)
             if route == "/api/write-tags/cancel":
                 return self.cancel_write_tags(body)
+            if route == "/api/write-tags/check":
+                return self.write_tags_check(body)
             if route == "/api/write-tags/batch":
                 return self.write_tags_batch(body)
             if route == "/api/settings/save":
@@ -3097,7 +3103,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 </ol>
 <h3>Write all tags</h3>
 <p>The <a href="/publish">Publish photos</a> page has a <strong>Write all tags</strong> button that writes everything LensLedger holds &mdash; auto-classified tags, confirmed people, the subject, any text found in the picture, and star ratings &mdash; into every photo with something to write.</p>
-<p>Before starting it works out how much room the safety copies need and refuses if there is not enough, saying how short it is. The run shows progress and <strong>Stop writing</strong> stops it between photos, so nothing is left half-written. Anything a file cannot carry is listed underneath with the reason; a file that cannot hold embedded tags at all gets a sidecar file beside it instead and is named as having done so.</p>
+<p>It first checks every tagged photo to find the ones that need writing, which can take several minutes on a large library; <strong>Stop checking</strong> ends the check. It then shows how many photos need writing, how many are already up to date and how much room the safety copies need, and writes nothing until the run is confirmed. If there is not enough room it says how short it is. The run shows progress and <strong>Stop writing</strong> stops it between photos, so nothing is left half-written. Anything a file cannot carry is listed underneath with the reason; a file that cannot hold embedded tags at all gets a sidecar file beside it instead and is named as having done so.</p>
 <h3>Activity log</h3>
 <p>Below the buttons, the <a href="/publish">Publish photos</a> page has an <strong>Activity log</strong> window that shows what LensLedger is doing as it happens &mdash; the same lines the terminal window prints. Starting <strong>Classify photos</strong> or <strong>Write all tags</strong> shows each step, each photo it could not handle, and how the run ended. <strong>Copy</strong> copies the lines and <strong>Clear</strong> empties the window; neither affects the log file. The lines include real photo paths, so remove them before sharing a copy or a screenshot.</p>
 <h3>Sidecar files</h3>
@@ -4532,6 +4538,10 @@ class SearchHandler(BaseHTTPRequestHandler):
             # tag run claims itself, so the two cannot both start.
             with handler.write_tags_lock:
                 tags_running = handler.write_tags_job.get("state") == "running"
+                tags_checking = handler.write_tags_job.get("phase") == "checking"
+            if tags_running and tags_checking:
+                raise ValueError("Photos are being checked for tags to write. Wait for that to finish, "
+                                 "or stop it, before publishing names")
             if tags_running:
                 raise ValueError("Tags are being written to the photos. Wait for that to finish before publishing names")
             return self._publish_run(body)
@@ -5558,17 +5568,37 @@ class SearchHandler(BaseHTTPRequestHandler):
 
     def write_tags_status(self):
         with SearchHandler.write_tags_lock:
-            self.send_json(dict(SearchHandler.write_tags_job))
+            job = dict(SearchHandler.write_tags_job)
+            plan = SearchHandler.write_tags_plan
+            if job.get("state") == "ready" and (not plan or plan["key"][0] != str(self.db_path)):
+                job = {"state": "idle", "message": ""}
+        self.send_json(job)
 
     def cancel_write_tags(self, _body):
         with SearchHandler.write_tags_lock:
-            if SearchHandler.write_tags_job.get("state") != "running":
+            state = SearchHandler.write_tags_job.get("state")
+            if state == "ready":
+                SearchHandler.write_tags_plan = None
+                SearchHandler.write_tags_job = {"state": "idle", "message": ""}
+            elif state == "running":
+                SearchHandler.write_tags_cancel.set()
+                SearchHandler.write_tags_job["message"] = "Stopping after the current photo…"
+            else:
                 raise ValueError("Tag writing is not running")
-            SearchHandler.write_tags_cancel.set()
-            SearchHandler.write_tags_job["message"] = "Stopping after the current photo…"
+        if state == "ready":
+            console_log("Write all tags: not confirmed — nothing was written")
+            return self.send_json({"ok": True, "state": "idle"})
         self.send_json({"ok": True, "state": "cancelling"}, 202)
 
+    def write_tags_check(self, body):
+        return self._claim_write_tags(self._start_write_tags_check, body,
+                                      "checking", "Checking which photos need writing…")
+
     def write_tags_batch(self, body):
+        return self._claim_write_tags(self._start_write_tags_batch, body,
+                                      "writing", "Getting ready to write tags…")
+
+    def _claim_write_tags(self, start, body, phase: str, message: str):
         handler = SearchHandler
         # Checking and claiming happen in one step. Choosing the photos and
         # checking disk space take a while, and two requests that both saw
@@ -5580,49 +5610,81 @@ class SearchHandler(BaseHTTPRequestHandler):
                 raise ValueError("Names are being published to the photos. Wait for that to finish before writing tags")
             previous = handler.write_tags_job
             claim = {
-                "state": "running", "message": "Getting ready to write tags…",
+                "state": "running", "phase": phase, "message": message,
                 "total": 0, "done": 0, "written": 0, "up_to_date": 0,
                 "failed": [], "fell_back": [], "incomplete": [], "skipped": [],
                 "sidecars_removed": 0, "started_at": utc_now(),
             }
             handler.write_tags_job = claim
         try:
-            return self._start_write_tags_batch(body)
+            return start(body)
         except BaseException:
             with handler.write_tags_lock:
                 if handler.write_tags_job is claim:
                     handler.write_tags_job = previous
             raise
 
-    def _start_write_tags_batch(self, body):
-        write_mode = str(body.get("write_mode", "") or "")
-        settings = publish_write_settings()
-        scope = str(body.get("scope", "all"))
+    def _write_tags_plan_key(self, scope: str, write_mode: str, settings: dict) -> tuple:
+        """What a check was made for. A run only uses a check that still matches."""
+        return (str(self.db_path), scope, write_mode, json.dumps(settings, sort_keys=True))
+
+    def _write_tags_candidates(self, scope: str) -> list[int]:
         with self.db() as con:
             if scope == "classified":
-                asset_ids = [r[0] for r in con.execute(
+                return [r[0] for r in con.execute(
                     """SELECT DISTINCT at.asset_id FROM asset_tags at
                        JOIN assets a ON a.id = at.asset_id
                        WHERE at.source = 'semantic_auto' AND a.in_review_bin = 0"""
                 ).fetchall()]
-            elif scope == "people":
-                asset_ids = [r[0] for r in con.execute(
+            if scope == "people":
+                return [r[0] for r in con.execute(
                     f"""SELECT DISTINCT ap.asset_id FROM asset_people ap
                        JOIN assets a ON a.id = ap.asset_id
                        WHERE ap.state = 'confirmed' AND a.in_review_bin = 0
                              AND {_PUBLISHABLE_SQL}"""
                 ).fetchall()]
-            else:
-                asset_ids = [r[0] for r in con.execute(
-                    """SELECT a.id FROM assets a
-                       WHERE a.in_review_bin = 0 AND a.media_type = 'image'
-                       AND (EXISTS (SELECT 1 FROM asset_tags at WHERE at.asset_id = a.id AND at.source IN ('semantic_auto','folder_rule','embedded_xmp','embedded_people'))
-                            OR EXISTS (SELECT 1 FROM asset_people ap WHERE ap.asset_id = a.id AND ap.state = 'confirmed')
-                            OR EXISTS (SELECT 1 FROM text_data td WHERE td.asset_id = a.id AND td.ocr_text <> '')
-                            OR EXISTS (SELECT 1 FROM asset_ratings r WHERE r.relative_path = a.relative_path AND r.rating > 0))"""
-                ).fetchall()]
+            return [r[0] for r in con.execute(
+                """SELECT a.id FROM assets a
+                   WHERE a.in_review_bin = 0 AND a.media_type = 'image'
+                   AND (EXISTS (SELECT 1 FROM asset_tags at WHERE at.asset_id = a.id AND at.source IN ('semantic_auto','folder_rule','embedded_xmp','embedded_people'))
+                        OR EXISTS (SELECT 1 FROM asset_people ap WHERE ap.asset_id = a.id AND ap.state = 'confirmed')
+                        OR EXISTS (SELECT 1 FROM text_data td WHERE td.asset_id = a.id AND td.ocr_text <> '')
+                        OR EXISTS (SELECT 1 FROM asset_ratings r WHERE r.relative_path = a.relative_path AND r.rating > 0))"""
+            ).fetchall()]
 
+    def _plan_tag_write(self, con, asset_id: int, write_mode: str, settings: dict) -> dict:
+        """What writing this photo's tags would do. "action" is "skip" (Settings
+        give it nowhere to go), "current" (nothing to change) or "write"."""
+        data = self._gather_write_tags_data(con, asset_id)
+        path = data["path"]
+        embed, sidecar = write_plan(path.suffix, write_mode, settings)
+        mode = _plan_mode(embed, sidecar)
+        plan = {"data": data, "embed": embed, "sidecar": sidecar}
+        if not mode:
+            return {**plan, "action": "skip", "reason": (
+                f"{path.suffix or 'this file type'} files are set to get neither "
+                "embedded tags nor a sidecar file in Settings")}
+        fingerprint = self._write_tags_fingerprint(data, mode)
+        if self._tags_already_written(data["asset"], fingerprint, path):
+            return {**plan, "action": "current"}
+        # Only the sidecar choice changed since the last write: the tags inside
+        # the photo are already these, so the photo is not rewritten or copied
+        # -- its sidecar is just written or moved aside.
+        embedded_current = embed and any(
+            self._tags_already_written(
+                data["asset"], self._write_tags_fingerprint(data, earlier), path)
+            for earlier in ("embedded", "both"))
+        return {**plan, "action": "write", "fingerprint": fingerprint,
+                "embedded_current": embedded_current}
+
+    def _start_write_tags_check(self, body):
+        scope = str(body.get("scope", "all"))
+        write_mode = str(body.get("write_mode", "") or "")
+        settings = publish_write_settings()
+        key = self._write_tags_plan_key(scope, write_mode, settings)
+        asset_ids = self._write_tags_candidates(scope)
         total = len(asset_ids)
+        SearchHandler.write_tags_plan = None
         if not total:
             SearchHandler.write_tags_job = {
                 "state": "complete", "message": "Nothing to write — no photos carry tags yet.",
@@ -5630,36 +5692,133 @@ class SearchHandler(BaseHTTPRequestHandler):
                 "failed": [], "fell_back": [], "incomplete": [],
             }
             console_log("Write all tags: finished — nothing to write, no photos carry tags yet")
-            return self.send_json({"ok": True, "written": 0, "total": 0})
+            return self.send_json({"ok": True, "total": 0})
+
+        action = Action("Check which photos need tags written", f"{total:,} tagged photos")
+        started_at = utc_now()
+        SearchHandler.write_tags_cancel.clear()
+
+        def report(state: str, message: str, done: int, up_to_date: int, skipped: list,
+                   **extra) -> None:
+            with SearchHandler.write_tags_lock:
+                SearchHandler.write_tags_job = {
+                    "state": state, "phase": "checking", "message": message,
+                    "total": total, "done": done, "written": 0, "up_to_date": up_to_date,
+                    "failed": [], "fell_back": [], "incomplete": [], "skipped": list(skipped),
+                    "sidecars_removed": 0, "started_at": started_at, **extra,
+                }
+
+        report("running", f"Checking which of {total:,} photos need writing…", 0, 0, [])
+
+        def check():
+            needed: list[int] = []
+            copied: list[str] = []
+            skipped: list[dict] = []
+            up_to_date = 0
+            for index, asset_id in enumerate(asset_ids, 1):
+                if SearchHandler.write_tags_cancel.is_set():
+                    action.cancelled(f"{index - 1:,} of {total:,} photos checked, nothing written")
+                    report("cancelled", "Stopped checking. Nothing was written.",
+                           index - 1, up_to_date, skipped)
+                    return
+                try:
+                    with self.db() as con:
+                        plan = self._plan_tag_write(con, int(asset_id), write_mode, settings)
+                except Exception:
+                    # The run meets the same problem and reports it by name.
+                    needed.append(asset_id)
+                else:
+                    if plan["action"] == "skip":
+                        skipped.append({"path": plan["data"]["asset"]["relative_path"],
+                                        "error": plan["reason"]})
+                    elif plan["action"] == "current":
+                        up_to_date += 1
+                    else:
+                        needed.append(asset_id)
+                        if plan["embed"] and not plan["embedded_current"]:
+                            copied.append(str(plan["data"]["path"]))
+                action.progress(f"{index:,} of {total:,} photos checked")
+                report("running", f"Checking which photos need writing… {index:,} of {total:,}",
+                       index, up_to_date, skipped)
+
+            current = (f"{up_to_date:,} photo{'s' if up_to_date != 1 else ''} "
+                       "already had these tags")
+            action.finish(f"{len(needed):,} of {total:,} photos need writing, {current}")
+            if not needed:
+                report("complete", f"Nothing to write — {current}.", total, up_to_date, skipped,
+                       needs_writing=0)
+                return
+            # Every photo about to be rewritten is copied first, whether or not
+            # it has been written before.
+            required = metadata_backups.estimate_required_bytes(copied) if copied else 0
+            space = (metadata_backups.space_check(metadata_backup_root(), required) if copied
+                     else {"ok": True, "free_bytes": 0, "shortfall_bytes": 0})
+            with SearchHandler.write_tags_lock:
+                SearchHandler.write_tags_plan = {
+                    "key": key, "ids": needed, "up_to_date": up_to_date, "skipped": skipped,
+                    "copies": len(copied), "required_bytes": required,
+                }
+            message = (f"{len(needed):,} of {total:,} photos need writing. "
+                       "Nothing has been written yet.")
+            if not space["ok"]:
+                message = self._write_tags_space_message(len(needed), required, space)
+            report("ready", message, total, up_to_date, skipped,
+                   needs_writing=len(needed), space_ok=bool(space["ok"]),
+                   required_human=metadata_backups.human_bytes(required) if copied else "",
+                   free_human=metadata_backups.human_bytes(space["free_bytes"]) if copied else "")
+
+        self._start_write_tags_thread(check, action, "Checking photos stopped part way")
+        self.send_json({"ok": True, "state": "running", "total": total}, 202)
+
+    @staticmethod
+    def _write_tags_space_message(count: int, required: int, space: dict) -> str:
+        return (
+            f"Not enough disk space. Writing tags to {count:,} photos needs about "
+            f"{metadata_backups.human_bytes(required)} for safety copies, and there is "
+            f"{metadata_backups.human_bytes(space['free_bytes'])} free — "
+            f"{metadata_backups.human_bytes(space['shortfall_bytes'])} short. "
+            "Clear old safety copies on the Scan your photos page, free up space, "
+            "or write sidecar files instead, which does not copy anything: in Settings, "
+            "turn off \"Embed tags in photo files\" and turn on sidecar files for your file types."
+        )
+
+    def _start_write_tags_thread(self, work, action, stopped: str) -> None:
+        def run_to_the_end():
+            try:
+                work()
+            except BaseException as exc:
+                reason = str(exc) or type(exc).__name__
+                action.failed(reason)
+                with SearchHandler.write_tags_lock:
+                    SearchHandler.write_tags_job = {
+                        **SearchHandler.write_tags_job,
+                        "state": "error",
+                        "message": f"{stopped}: {reason}",
+                    }
+                if not isinstance(exc, Exception):
+                    raise
+
+        threading.Thread(target=run_to_the_end, name="LensLedger-write-tags", daemon=True).start()
+
+    def _start_write_tags_batch(self, body):
+        scope = str(body.get("scope", "all"))
+        write_mode = str(body.get("write_mode", "") or "")
+        settings = publish_write_settings()
+        checked = SearchHandler.write_tags_plan
+        if not checked or checked["key"] != self._write_tags_plan_key(scope, write_mode, settings):
+            raise ValueError("The list of photos to write is out of date. "
+                             "Click \"Write all tags\" to check the photos again.")
+        asset_ids = list(checked["ids"])
+        total = len(asset_ids)
 
         # Embedded writes copy each photo before touching it, so a library-wide
         # run needs room for a second copy of everything it will write. Checking
         # once here beats discovering it photo by photo with a full disk.
-        if write_mode in ("embedded", "both") or (not write_mode and settings["embed"]):
-            # A whole library's ids overflow SQLite's bound-variable limit.
-            photo_paths = []
-            with self.db() as con:
-                for start in range(0, total, 500):
-                    chunk = asset_ids[start:start + 500]
-                    photo_paths.extend(
-                        row[0] for row in con.execute(
-                            f"SELECT path FROM assets WHERE id IN ({','.join('?' * len(chunk))}) "
-                            "AND tags_written IS NULL",
-                            chunk,
-                        )
-                    )
-            required = metadata_backups.estimate_required_bytes(photo_paths)
+        if checked["copies"]:
+            required = checked["required_bytes"]
             space = metadata_backups.space_check(metadata_backup_root(), required)
             if not space["ok"]:
-                raise ValueError(
-                    f"Not enough disk space. Writing tags to {total:,} photos needs about "
-                    f"{metadata_backups.human_bytes(required)} for safety copies, and there is "
-                    f"{metadata_backups.human_bytes(space['free_bytes'])} free — "
-                    f"{metadata_backups.human_bytes(space['shortfall_bytes'])} short. "
-                    "Clear old safety copies on the Scan your photos page, free up space, "
-                    "or write sidecar files instead, which does not copy anything: in Settings, "
-                    "turn off \"Embed tags in photo files\" and turn on sidecar files for your file types."
-                )
+                raise ValueError(self._write_tags_space_message(total, required, space))
             console_log(
                 f"Write all tags: safety copies will need about "
                 f"{metadata_backups.human_bytes(required)}; "
@@ -5674,10 +5833,12 @@ class SearchHandler(BaseHTTPRequestHandler):
         started_at = utc_now()
         SearchHandler.write_tags_cancel.clear()
         with SearchHandler.write_tags_lock:
+            SearchHandler.write_tags_plan = None
             SearchHandler.write_tags_job = {
-                "state": "running", "message": f"Writing tags to {total:,} photos…",
+                "state": "running", "phase": "writing",
+                "message": f"Writing tags to {total:,} photos…",
                 "total": total, "done": 0, "written": 0, "up_to_date": 0,
-                "failed": [], "fell_back": [], "incomplete": [], "skipped": [],
+                "failed": [], "fell_back": [], "incomplete": [], "skipped": list(checked["skipped"]),
                 "sidecars_removed": 0, "started_at": started_at,
             }
 
@@ -5688,7 +5849,7 @@ class SearchHandler(BaseHTTPRequestHandler):
             failed: list[dict] = []
             fell_back: list[dict] = []
             incomplete: list[dict] = []
-            skipped: list[dict] = []
+            skipped: list[dict] = list(checked["skipped"])
             cancelled = False
             index = 0
             for index, asset_id in enumerate(asset_ids, 1):
@@ -5698,29 +5859,20 @@ class SearchHandler(BaseHTTPRequestHandler):
                 relative = f"photo {asset_id}"
                 try:
                     with self.db() as con:
-                        data = self._gather_write_tags_data(con, int(asset_id))
+                        plan = self._plan_tag_write(con, int(asset_id), write_mode, settings)
+                        data = plan["data"]
                         relative = data["asset"]["relative_path"]
                         path = data["path"]
                         can_embed = path.suffix.lower() in PUBLISHABLE_EXTENSIONS
-                        embed, sidecar = write_plan(path.suffix, write_mode, settings)
-                        mode = _plan_mode(embed, sidecar)
-                        if not mode:
-                            skipped.append({"path": relative, "error": (
-                                f"{path.suffix or 'this file type'} files are set to get neither "
-                                "embedded tags nor a sidecar file in Settings")})
+                        embed, sidecar = plan["embed"], plan["sidecar"]
+                        if plan["action"] == "skip":
+                            skipped.append({"path": relative, "error": plan["reason"]})
                             raise _AlreadyWritten
-                        fingerprint = self._write_tags_fingerprint(data, mode)
-                        if self._tags_already_written(data["asset"], fingerprint, path):
+                        if plan["action"] == "current":
                             up_to_date += 1
                             raise _AlreadyWritten
-                        # Only the sidecar choice changed since the last write:
-                        # the tags inside the photo are already these, so the
-                        # photo is not rewritten or copied -- its sidecar is
-                        # just written or moved aside.
-                        embedded_current = embed and any(
-                            self._tags_already_written(
-                                data["asset"], self._write_tags_fingerprint(data, earlier), path)
-                            for earlier in ("embedded", "both"))
+                        fingerprint = plan["fingerprint"]
+                        embedded_current = plan["embedded_current"]
                         if write_mode in ("embedded", "both") and not can_embed:
                             suffix = path.suffix or "this file type"
                             reason = (f"{suffix} files cannot carry embedded tags — "
@@ -5801,7 +5953,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                     progress += f" ({up_to_date:,} already up to date)"
                 with SearchHandler.write_tags_lock:
                     SearchHandler.write_tags_job = {
-                        "state": "running",
+                        "state": "running", "phase": "writing",
                         "message": progress,
                         "total": total, "done": index, "written": written, "up_to_date": up_to_date,
                         "failed": list(failed), "fell_back": list(fell_back),
@@ -5809,9 +5961,11 @@ class SearchHandler(BaseHTTPRequestHandler):
                         "sidecars_removed": sidecars_removed, "started_at": started_at,
                     }
 
+            # Photos the check left out count as left alone too.
+            left_alone = checked["up_to_date"] + up_to_date
             summary_parts = [f"{written:,} of {total:,} photos written"]
-            if up_to_date:
-                summary_parts.append(f"{up_to_date:,} already up to date")
+            if left_alone:
+                summary_parts.append(f"{left_alone:,} already up to date")
             if fell_back:
                 summary_parts.append(f"{len(fell_back):,} got a sidecar file instead")
             if incomplete:
@@ -5829,10 +5983,10 @@ class SearchHandler(BaseHTTPRequestHandler):
             else:
                 action.finish(summary)
                 message = f"Wrote tags to {written:,} of {total:,} photos."
-            if up_to_date:
-                message += (f" {up_to_date:,} already had these tags and were skipped."
+            if left_alone:
+                message += (f" {left_alone:,} already had these tags and were skipped."
                             if not cancelled else
-                            f" {up_to_date:,} already had these tags.")
+                            f" {left_alone:,} already had these tags.")
             if sidecars_removed:
                 message += (f" Moved {sidecars_removed:,} old sidecar file"
                             f"{'s' if sidecars_removed != 1 else ''} to the safety copies.")
@@ -5847,26 +6001,11 @@ class SearchHandler(BaseHTTPRequestHandler):
                     "state": "cancelled" if cancelled else "complete",
                     "message": message,
                     "total": total, "done": index if cancelled else total, "written": written,
-                    "up_to_date": up_to_date, "failed": failed, "fell_back": fell_back, "incomplete": incomplete,
+                    "up_to_date": left_alone, "failed": failed, "fell_back": fell_back, "incomplete": incomplete,
                     "skipped": skipped, "sidecars_removed": sidecars_removed, "started_at": started_at,
                 }
 
-        def run_to_the_end():
-            try:
-                run()
-            except BaseException as exc:
-                reason = str(exc) or type(exc).__name__
-                action.failed(reason)
-                with SearchHandler.write_tags_lock:
-                    SearchHandler.write_tags_job = {
-                        **SearchHandler.write_tags_job,
-                        "state": "error",
-                        "message": f"Writing tags stopped part way: {reason}",
-                    }
-                if not isinstance(exc, Exception):
-                    raise
-
-        threading.Thread(target=run_to_the_end, name="LensLedger-write-tags", daemon=True).start()
+        self._start_write_tags_thread(run, action, "Writing tags stopped part way")
         self.send_json({"ok": True, "state": "running", "total": total}, 202)
 
     def trash_history(self):

@@ -288,6 +288,7 @@ function renderWriteTagsJob(job) {
   status.textContent = job.message || job.state || '';
   $('writeAllTags').disabled = running;
   $('cancelWriteTags').hidden = !running;
+  $('cancelWriteTags').textContent = job.phase === 'checking' ? 'Stop checking' : 'Stop writing';
 
   if (running && job.total) {
     barWrap.hidden = false;
@@ -314,15 +315,79 @@ function renderWriteTagsJob(job) {
 }
 
 let writeTagsPoll = null;
+let confirmingWriteTags = false;
+
+function startWriteTagsPoll() {
+  if (!writeTagsPoll) writeTagsPoll = setInterval(pollWriteTags, 1000);
+  pollWriteTags();
+}
+
+function stopWriteTagsPoll() {
+  clearInterval(writeTagsPoll);
+  writeTagsPoll = null;
+}
+
+function photoCount(n) {
+  return n.toLocaleString() + ' photo' + (n === 1 ? '' : 's');
+}
+
+async function confirmWriteTags(job) {
+  // Not enough room: the status line says why, and there is nothing to confirm.
+  if (!job.space_ok) {
+    await api('/api/write-tags/cancel', {});
+    return;
+  }
+  const lines = [
+    job.needs_writing.toLocaleString() + ' of ' + photoCount(job.total)
+      + ' with tags need writing. Already up to date and left alone: '
+      + job.up_to_date.toLocaleString() + '.',
+  ];
+  if (job.required_human) {
+    lines.push('Safety copies will need about ' + job.required_human + '. Free space: '
+      + job.free_human + '.');
+  }
+  if (job.skipped && job.skipped.length) {
+    lines.push('Not written because Settings give the file type neither embedded tags '
+      + 'nor a sidecar file: ' + photoCount(job.skipped.length) + '.');
+  }
+  try {
+    const pending = await fetch('/api/publish/pending').then(r => r.json());
+    if (pending.total_photos) {
+      lines.push('To write only newly confirmed names, cancel and click “Publish all” '
+        + 'under People metadata (' + photoCount(pending.total_photos) + ').');
+    }
+  } catch {}
+  const label = 'Write ' + photoCount(job.needs_writing);
+  const confirmed = await askConfirm(label + '?', lines, label, false);
+  if (!confirmed) {
+    await api('/api/write-tags/cancel', {});
+    $('writeTagsStatus').textContent = 'Nothing was written.';
+    $('writeTagsReport').hidden = true;
+    return;
+  }
+  await api('/api/write-tags/batch', { scope: 'all' });
+  startWriteTagsPoll();
+}
 
 async function pollWriteTags() {
   try {
     const job = await fetch('/api/write-tags/status').then(r => r.json());
+    // An answer that arrives while the question is open must not redraw behind it.
+    if (confirmingWriteTags) return;
     renderWriteTagsJob(job);
-    if (job.state !== 'running' && writeTagsPoll) {
-      clearInterval(writeTagsPoll);
-      writeTagsPoll = null;
+    if (job.state === 'running') return;
+    stopWriteTagsPoll();
+    if (job.state !== 'ready') return;
+    confirmingWriteTags = true;
+    $('writeAllTags').disabled = true;
+    try {
+      await confirmWriteTags(job);
+    } catch (e) {
+      $('writeTagsStatus').textContent = 'Error: ' + e.message;
     }
+    confirmingWriteTags = false;
+    if (writeTagsPoll) pollWriteTags();
+    else $('writeAllTags').disabled = false;
   } catch {}
 }
 
@@ -334,9 +399,8 @@ if ($('writeAllTags')) {
     status.textContent = 'Starting…';
     $('writeTagsReport').hidden = true;
     try {
-      await api('/api/write-tags/batch', { scope: 'all' });
-      if (!writeTagsPoll) writeTagsPoll = setInterval(pollWriteTags, 1000);
-      pollWriteTags();
+      await api('/api/write-tags/check', { scope: 'all' });
+      startWriteTagsPoll();
     } catch (e) {
       status.textContent = 'Error: ' + e.message;
       $('writeAllTags').disabled = false;
@@ -353,13 +417,11 @@ if ($('cancelWriteTags')) {
   };
 }
 
-// Pick a run back up if the page was reloaded while it was working.
+// Pick a check or run back up if the page was reloaded while it was working,
+// or is still waiting to be confirmed.
 if ($('writeAllTags')) {
   fetch('/api/write-tags/status').then(r => r.json()).then(job => {
-    if (job.state === 'running') {
-      renderWriteTagsJob(job);
-      if (!writeTagsPoll) writeTagsPoll = setInterval(pollWriteTags, 1000);
-    }
+    if (job.state === 'running' || job.state === 'ready') startWriteTagsPoll();
   }).catch(() => {});
 }
 

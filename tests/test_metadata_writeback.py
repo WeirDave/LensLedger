@@ -508,6 +508,7 @@ class TestWriteTagsEndpoint(unittest.TestCase):
         photo_search.SearchHandler.classify_cancel.clear()
         photo_search.SearchHandler.write_tags_job = {"state": "idle", "message": ""}
         photo_search.SearchHandler.write_tags_cancel.clear()
+        photo_search.SearchHandler.write_tags_plan = None
         photo_search.SearchHandler.people_merge_lock = threading.Lock()
         photo_search.SearchHandler.update_job = {"state": "idle", "message": ""}
         from http.server import ThreadingHTTPServer
@@ -920,17 +921,7 @@ class TestWriteTagsEndpoint(unittest.TestCase):
         save_settings(settings)
 
     def _run_write_all_tags_from_settings(self):
-        import time
-        self.json_response(self.post("/api/write-tags/batch", {"scope": "all"}))
-        deadline = time.monotonic() + 60
-        job = {}
-        while time.monotonic() < deadline:
-            job = dict(self.photo_search.SearchHandler.write_tags_job)
-            if job.get("state") in ("complete", "cancelled", "error"):
-                break
-            time.sleep(0.2)
-        self.assertEqual(job.get("state"), "complete", f"batch did not finish: {job}")
-        return job
+        return self._run_write_all_tags(None)
 
     def _tag_every_photo(self):
         con = sqlite3.connect(self.database)
@@ -1102,7 +1093,6 @@ class TestWriteTagsEndpoint(unittest.TestCase):
         self._exiftool_or_skip()
         self._seed_every_category()
 
-        import time
         from photo_index import scan_library
         unsupported = self.library / "note.txt"
         unsupported.write_text("not a photo", encoding="utf-8")
@@ -1122,18 +1112,7 @@ class TestWriteTagsEndpoint(unittest.TestCase):
         con.commit()
         con.close()
 
-        self.json_response(self.post(
-            "/api/write-tags/batch", {"scope": "all", "write_mode": "embedded"},
-        ))
-
-        deadline = time.monotonic() + 60
-        job = {}
-        while time.monotonic() < deadline:
-            job = dict(self.photo_search.SearchHandler.write_tags_job)
-            if job.get("state") in ("complete", "cancelled", "error"):
-                break
-            time.sleep(0.2)
-        self.assertEqual(job.get("state"), "complete", f"batch did not finish: {job}")
+        job = self._run_write_all_tags("embedded")
 
         fell_back_paths = [item["path"] for item in job["fell_back"]]
         self.assertIn(png.name, fell_back_paths,
@@ -1179,32 +1158,157 @@ class TestWriteTagsEndpoint(unittest.TestCase):
              patch.object(self.photo_search.metadata_backups, "estimate_required_bytes", estimate), \
              patch.object(self.photo_search.metadata_backups, "space_check",
                           return_value={"ok": False, "free_bytes": 0, "shortfall_bytes": 1}):
+            checked = self._check_write_tags("embedded")
+            self.assertEqual((checked["state"], checked["space_ok"]), ("ready", False))
+            self.assertIn("Not enough disk space", checked["message"])
             with self.assertRaises(urllib.error.HTTPError) as caught:
                 self.post("/api/write-tags/batch", {"scope": "all", "write_mode": "embedded"})
             message = json.loads(caught.exception.read())["error"]
         self.assertIn("Not enough disk space", message)
         self.assertEqual(estimated, [1201])
 
-    def _run_write_all_tags_raw(self, write_mode):
-        self.json_response(self.post(
-            "/api/write-tags/batch", {"scope": "all", "write_mode": write_mode},
-        ))
-        return dict(self.photo_search.SearchHandler.write_tags_job)
-
-    def _run_write_all_tags(self, write_mode):
+    def _wait_for_tag_job(self):
         import time
-        self.json_response(self.post(
-            "/api/write-tags/batch", {"scope": "all", "write_mode": write_mode},
-        ))
         deadline = time.monotonic() + 60
         job = {}
         while time.monotonic() < deadline:
             job = dict(self.photo_search.SearchHandler.write_tags_job)
-            if job.get("state") in ("complete", "cancelled", "error"):
+            if job.get("state") != "running":
                 break
-            time.sleep(0.2)
+            time.sleep(0.05)
+        return job
+
+    def _tag_request(self, write_mode):
+        return {"scope": "all", **({"write_mode": write_mode} if write_mode else {})}
+
+    def _check_write_tags(self, write_mode):
+        self.json_response(self.post("/api/write-tags/check", self._tag_request(write_mode)))
+        return self._wait_for_tag_job()
+
+    def _run_write_all_tags(self, write_mode):
+        """Check, then confirm the run when the check found anything to write."""
+        job = self._check_write_tags(write_mode)
+        if job.get("state") == "ready":
+            self.json_response(self.post("/api/write-tags/batch", self._tag_request(write_mode)))
+            job = self._wait_for_tag_job()
         self.assertEqual(job.get("state"), "complete", f"batch did not finish: {job}")
         return job
+
+    def _batch_refusal(self, write_mode):
+        import urllib.error
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            self.post("/api/write-tags/batch", self._tag_request(write_mode))
+        self.assertEqual(refused.exception.code, 400)
+        return json.loads(refused.exception.read())["error"]
+
+    def test_checking_which_photos_need_writing_changes_no_file(self):
+        self._seed_every_category()
+        before = self.photo.read_bytes()
+
+        job = self._check_write_tags("embedded")
+
+        self.assertEqual((job["state"], job["total"], job["needs_writing"], job["up_to_date"]),
+                         ("ready", 1, 1, 0))
+        self.assertTrue(job["required_human"])
+        self.assertEqual(self.photo.read_bytes(), before)
+        self.assertEqual(self._tag_count(), 0)
+        self.assertEqual(list(self.photo_search.metadata_backup_root().rglob("*.before-write-tags-*")), [])
+        self.assertEqual(self.photo_search.SearchHandler.write_tags_job["state"], "ready")
+
+    def test_only_the_photos_the_check_found_are_written(self):
+        self._seed_every_category()
+        self._add_tagged_photo()
+        self._run_write_all_tags("sidecar")
+        second = self.library / "2026-08-12 third.jpg"
+        con = sqlite3.connect(self.database)
+        tag_id = int(con.execute("INSERT INTO tags(name) VALUES ('harbour')").lastrowid)
+        con.execute(
+            "INSERT INTO asset_tags(asset_id, tag_id, source, confidence) "
+            "SELECT id, ?, 'semantic_auto', 0.5 FROM assets WHERE filename=?", (tag_id, second.name))
+        con.commit()
+        con.close()
+
+        checked = self._check_write_tags("sidecar")
+        self.assertEqual((checked["total"], checked["needs_writing"], checked["up_to_date"]), (2, 1, 1))
+
+        job = self._run_write_all_tags("sidecar")
+        self.assertEqual((job["total"], job["written"], job["up_to_date"]), (1, 1, 1))
+
+    def test_the_space_estimate_counts_photos_that_have_been_written_before(self):
+        self._exiftool_or_skip()
+        self._seed_every_category()
+        self._run_write_all_tags("embedded")
+        con = sqlite3.connect(self.database)
+        tag_id = int(con.execute("INSERT INTO tags(name) VALUES ('harbour')").lastrowid)
+        con.execute(
+            "INSERT INTO asset_tags(asset_id, tag_id, source, confidence) VALUES (?, ?, 'semantic_auto', 0.5)",
+            (self.asset_id, tag_id))
+        con.commit()
+        con.close()
+        estimated = []
+
+        def estimate(paths):
+            estimated.extend(Path(item).name for item in paths)
+            return 1
+
+        with patch.object(self.photo_search.metadata_backups, "estimate_required_bytes", estimate):
+            self._check_write_tags("embedded")
+
+        self.assertEqual(estimated, [self.photo.name])
+
+    def test_writing_without_a_check_is_refused(self):
+        self._seed_every_category()
+
+        self.assertIn("check the photos again", self._batch_refusal("sidecar"))
+        self.assertEqual(self._tag_count(), 0)
+
+    def test_declining_the_run_discards_the_check_and_writes_nothing(self):
+        self._seed_every_category()
+        self._check_write_tags("sidecar")
+
+        self.json_response(self.post("/api/write-tags/cancel", {}))
+
+        self.assertEqual(self.photo_search.SearchHandler.write_tags_job["state"], "idle")
+        self.assertIn("check the photos again", self._batch_refusal("sidecar"))
+        self.assertEqual(self._tag_count(), 0)
+
+    def test_a_check_made_for_other_settings_cannot_be_used(self):
+        self._seed_every_category()
+        self._check_write_tags(None)
+        self._save_publish(embed=False, sidecar_types={"jpeg": True})
+
+        self.assertIn("check the photos again", self._batch_refusal(None))
+        self.assertEqual(self._tag_count(), 0)
+
+    def test_stopping_a_check_leaves_nothing_to_confirm(self):
+        self._seed_every_category()
+        handler = self.photo_search.SearchHandler
+        real_plan = handler._plan_tag_write
+
+        def stop_during_the_first(handler_self, *args):
+            handler.write_tags_cancel.set()
+            return real_plan(handler_self, *args)
+
+        self._add_tagged_photo()
+        with patch.object(handler, "_plan_tag_write", stop_during_the_first):
+            job = self._check_write_tags("sidecar")
+
+        self.assertEqual(job["state"], "cancelled")
+        self.assertIn("Nothing was written", job["message"])
+        self.assertIn("check the photos again", self._batch_refusal("sidecar"))
+
+    def _add_tagged_photo(self):
+        from photo_index import scan_library
+        Image.new("RGB", (20, 20), (90, 30, 30)).save(self.library / "2026-08-12 third.jpg")
+        scan_library(self.library, self.database, quiet=True)
+        con = sqlite3.connect(self.database)
+        tag_id = int(con.execute("INSERT INTO tags(name) VALUES ('pier')").lastrowid)
+        con.execute(
+            "INSERT INTO asset_tags(asset_id, tag_id, source, confidence) "
+            "SELECT id, ?, 'semantic_auto', 0.5 FROM assets WHERE filename='2026-08-12 third.jpg'",
+            (tag_id,))
+        con.commit()
+        con.close()
 
     def test_write_all_tags_skips_photos_already_written_and_rewrites_changed_ones(self):
         """A second run carries on where the first stopped instead of starting over."""
@@ -1298,7 +1402,7 @@ class TestWriteTagsEndpoint(unittest.TestCase):
         con.execute("DELETE FROM asset_tags WHERE asset_id=?", (self.asset_id,))
         con.commit()
         con.close()
-        unrated = self._run_write_all_tags_raw("sidecar")
+        unrated = self._check_write_tags("sidecar")
         self.assertEqual(unrated["total"], 0, "with nothing to write the photo must not qualify")
         self._rate(4)
         job = self._run_write_all_tags("sidecar")
@@ -1408,6 +1512,7 @@ class TestWriteTagsEndpoint(unittest.TestCase):
 
         self._seed_every_category()
         handler = self.photo_search.SearchHandler
+        self._check_write_tags("sidecar")
         with patch.object(self.photo_search, "prune_metadata_backups", side_effect=RuntimeError("disk vanished")):
             self.json_response(self.post("/api/write-tags/batch", {"scope": "all", "write_mode": "sidecar"}))
             deadline = time.monotonic() + 30
@@ -1655,18 +1760,17 @@ class TestWriteTagsEndpoint(unittest.TestCase):
                       "margin_bytes": 0, "shortfall_bytes": 1 << 50}
         with patch.object(self.photo_search.metadata_backups, "space_check",
                           return_value=impossible):
-            import urllib.error
-            with self.assertRaises(urllib.error.HTTPError) as caught:
-                self.post("/api/write-tags/batch", {"scope": "all", "write_mode": "embedded"})
-            body = json.loads(caught.exception.read())
+            self._check_write_tags("embedded")
+            error = self._batch_refusal("embedded")
 
-        self.assertIn("Not enough disk space", body["error"])
-        self.assertIn("sidecar", body["error"],
+        self.assertIn("Not enough disk space", error)
+        self.assertIn("sidecar", error,
                       "the refusal should point at the option that needs no copies")
         self.assertEqual(
-            self.photo_search.SearchHandler.write_tags_job.get("state"), "idle",
+            self.photo_search.SearchHandler.write_tags_job.get("state"), "ready",
             "nothing should have started",
         )
+        self.assertEqual(self._tag_count(), 0)
 
     def test_online_only_photos_are_refused_with_a_plain_reason(self):
         self._exiftool_or_skip()
