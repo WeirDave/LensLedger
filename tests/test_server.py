@@ -458,8 +458,8 @@ class ServerWorkflowTests(unittest.TestCase):
                                   metadata_scanned, location_scanned, capture_date, indexed_at)
                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
         con.execute(
-            "INSERT INTO search_fts(asset_id, path, folder, tags, ocr_text, caption) "
-            "SELECT id, relative_path, folder, 'zebra', '', '' FROM assets WHERE folder='bulk'")
+            "INSERT INTO search_fts(rowid, asset_id, path, folder, tags, ocr_text, caption) "
+            "SELECT id, id, relative_path, folder, 'zebra', '', '' FROM assets WHERE folder='bulk'")
         con.commit()
         con.close()
 

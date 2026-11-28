@@ -6,6 +6,12 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.55.2 — 2026-11-28
+
+- Changes that updated many photos at once became much faster in a large library: adding a tag to **Every photo in this folder**, renaming or merging people, and the scan that read photo file tags again after an update.
+- The search index was reorganized once, the first time this version opened a library, so that one photo's entry was found without reading the whole index.
+- Database exports made by this version could not be imported by an earlier version. An earlier version still opened the library itself.
+
 ## 1.55.1 — 2026-11-28
 
 - Pausing or stopping a library scan after photos had been moved or renamed no longer caused the next scan to drop their tags and people.

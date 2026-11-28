@@ -20,9 +20,7 @@ from app_paths import data_root, write_json_atomically
 from console_log import log as console_log
 from generate_historical_folder_tags import infer_tags
 from ingest_pipeline import log_rename_failure
-from photo_index import (
-    MEDIA_EXTENSIONS, connect, delete_search_rows, rebuild_search_row, set_source_tags,
-)
+from photo_index import MEDIA_EXTENSIONS, connect, rebuild_search_row, set_source_tags
 
 SEPARATOR = " - "
 DESCRIPTION_LIMIT = 100
@@ -256,13 +254,11 @@ def move_folder_records(con: sqlite3.Connection, root: Path, old: str, new: str)
         for name in names:
             con.execute("INSERT OR IGNORE INTO folder_tags(folder, tag) VALUES (?, ?)", (target, name))
 
-    # One delete for all of them: each one reads the whole search table.
-    delete_search_rows(con, [asset["id"] for asset in assets])
     for asset in assets:
         folder = new + asset["folder"][len(old):]
         names = [row[0] for row in con.execute("SELECT tag FROM folder_tags WHERE folder=?", (folder,))]
         set_source_tags(con, asset["id"], "folder_rule", names)
-        rebuild_search_row(con, asset["id"], replace=False)
+        rebuild_search_row(con, asset["id"])
     return len(assets)
 
 

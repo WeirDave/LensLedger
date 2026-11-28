@@ -10,7 +10,7 @@ from pathlib import Path
 
 from app_paths import database_backup_root, libraries_root
 from generate_historical_folder_tags import infer_tags
-from photo_index import SCHEMA_VERSION, connect, rebuild_search_row, set_source_tags
+from photo_index import SCHEMA_VERSION, connect, rebuild_search_row, rewrite_search_table, set_source_tags
 
 
 def default_db() -> Path:
@@ -113,11 +113,10 @@ def backup(path: Path, destination: Path | None) -> int:
 def rebuild_search(path: Path) -> int:
     path = require_database(path)
     with connect(path) as con:
-        asset_ids = [int(row[0]) for row in con.execute("SELECT id FROM assets")]
-        con.execute("DELETE FROM search_fts")
-        for asset_id in asset_ids:
-            rebuild_search_row(con, asset_id, replace=False)
-    print(f"Search rows rebuilt: {len(asset_ids)}")
+        con.execute("BEGIN IMMEDIATE")
+        rewrite_search_table(con)
+        count = con.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+    print(f"Search rows rebuilt: {count}")
     return 0
 
 

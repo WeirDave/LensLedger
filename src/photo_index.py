@@ -48,7 +48,10 @@ MEDIA_EXTENSIONS = {
 RAW_EXTENSIONS = {".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".raf"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".wmv", ".mpg", ".mpeg", ".mkv"}
 IMAGE_EXTENSIONS = MEDIA_EXTENSIONS - VIDEO_EXTENSIONS - RAW_EXTENSIONS
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
+# From this version on, a photo's id is the rowid of its row in the search
+# table, so that one row can be found without reading the whole table.
+SEARCH_ROWID_VERSION = 29
 SQLITE_BUSY_TIMEOUT_MS = 30_000
 # Photos removed from the index in one transaction. The pause between two
 # transactions lets work that is waiting to write get its turn: SQLite does not
@@ -57,9 +60,6 @@ REMOVAL_BATCH = 500
 REMOVAL_PAUSE_SECONDS = 0.1
 # New and changed photos a scan reads between two saves.
 SCAN_SAVE_EVERY = 500
-# Photos named in one delete from the search table. asset_id is not indexed
-# there, so each statement reads the whole table however many photos it names.
-SEARCH_DELETE_CHUNK = 10_000
 SKIP_DIRECTORIES = {"!LensLedger", "_FaceData", "_PhotoIndex"}
 # An opening tag is matched on its own and its closing tag is looked for after
 # it. Matching both in one lazy pattern rescans to the end of the data for every
@@ -97,6 +97,41 @@ VISUAL_HASH_VERSION = 1
 # so unchanged photos are read once more.
 FACETS_VERSION = 1
 
+
+# Searching by asset_id reads every row: write and delete rows by rowid, which
+# holds the same number.
+SEARCH_TABLE = """
+CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
+    asset_id UNINDEXED,
+    path,
+    folder,
+    tags,
+    ocr_text,
+    caption,
+    tokenize='unicode61 remove_diacritics 2'
+);
+"""
+
+# Writes the search row of every photo, or of those a WHERE added to it selects.
+INSERT_SEARCH_ROWS = """
+INSERT INTO search_fts(rowid, asset_id, path, folder, tags, ocr_text, caption)
+SELECT a.id, a.id, a.relative_path, a.folder,
+       COALESCE((
+           SELECT GROUP_CONCAT(name, ',') FROM (
+               SELECT DISTINCT t.name
+               FROM asset_tags at JOIN tags t ON t.id=at.tag_id
+               WHERE at.asset_id=a.id AND NOT EXISTS (
+                   SELECT 1 FROM asset_tag_exclusions e
+                   WHERE e.relative_path=a.relative_path AND e.tag=t.name
+               )
+               ORDER BY t.name
+           )
+       ), ''),
+       COALESCE(x.ocr_text, ''),
+       COALESCE(x.caption, '')
+FROM assets a
+LEFT JOIN text_data x ON x.asset_id = a.id
+"""
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -356,17 +391,7 @@ CREATE TABLE IF NOT EXISTS library_metadata (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
-
-CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
-    asset_id UNINDEXED,
-    path,
-    folder,
-    tags,
-    ocr_text,
-    caption,
-    tokenize='unicode61 remove_diacritics 2'
-);
-"""
+""" + SEARCH_TABLE
 
 
 class LensLedgerConnection(sqlite3.Connection):
@@ -556,10 +581,48 @@ def _configure_connection(con: sqlite3.Connection) -> sqlite3.Connection:
             )
         _broken_stream_cleared = True
     con.commit()
-    if int(con.execute("PRAGMA user_version").fetchone()[0]) != SCHEMA_VERSION:
+    _key_search_rows_by_asset(con)
+    version = _schema_version(con)
+    # A number below SEARCH_ROWID_VERSION here was written by an older
+    # LensLedger a moment ago. It is left, so that the next connection sees it
+    # and rewrites the search table.
+    if version >= SEARCH_ROWID_VERSION and version != SCHEMA_VERSION:
         con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         con.commit()
     return con
+
+
+def _schema_version(con: sqlite3.Connection) -> int:
+    return int(con.execute("PRAGMA user_version").fetchone()[0])
+
+
+def _key_search_rows_by_asset(con: sqlite3.Connection) -> None:
+    """Rewrite a search table whose rowids are not the photo ids.
+
+    Versions before SEARCH_ROWID_VERSION let SQLite choose each rowid, and set
+    the schema number back to their own when they open the database, so this
+    runs again after going back to one of them.
+    """
+    if _schema_version(con) >= SEARCH_ROWID_VERSION:
+        return
+    # The write lock is taken before looking again, so that of several
+    # connections opening at once only one rewrites the table. The new number
+    # is saved with it, or neither is.
+    con.execute("BEGIN IMMEDIATE")
+    if _schema_version(con) < SEARCH_ROWID_VERSION:
+        rewrite_search_table(con)
+        con.execute(f"PRAGMA user_version={SEARCH_ROWID_VERSION}")
+    con.commit()
+
+
+def rewrite_search_table(con: sqlite3.Connection) -> None:
+    """Replace the search table with a new one holding one row for each photo.
+
+    The caller has begun a transaction, so the old table stays if this fails.
+    """
+    con.execute("DROP TABLE search_fts")
+    con.execute(SEARCH_TABLE)
+    con.execute(INSERT_SEARCH_ROWS)
 
 
 def media_type(path: Path) -> str:
@@ -1207,46 +1270,13 @@ def apply_asset_annotation(con: sqlite3.Connection, asset_id: int, relative_path
 
 
 def delete_search_rows(con: sqlite3.Connection, asset_ids: list[int]) -> None:
-    for start in range(0, len(asset_ids), SEARCH_DELETE_CHUNK):
-        chunk = asset_ids[start:start + SEARCH_DELETE_CHUNK]
-        con.execute(f"DELETE FROM search_fts WHERE asset_id IN ({','.join('?' * len(chunk))})", chunk)
+    con.executemany("DELETE FROM search_fts WHERE rowid=?", [(asset_id,) for asset_id in asset_ids])
 
 
-def rebuild_search_row(con: sqlite3.Connection, asset_id: int, *, replace: bool = True) -> None:
-    """Write the photo's row in the search table.
-
-    ``replace=False`` is for a caller that knows the photo has no row there,
-    because looking for one reads the whole table.
-    """
-    row = con.execute(
-        """
-        SELECT a.relative_path, a.folder,
-               COALESCE((
-                   SELECT GROUP_CONCAT(name, ',') FROM (
-                       SELECT DISTINCT t.name
-                       FROM asset_tags at JOIN tags t ON t.id=at.tag_id
-                       WHERE at.asset_id=a.id AND NOT EXISTS (
-                           SELECT 1 FROM asset_tag_exclusions e
-                           WHERE e.relative_path=a.relative_path AND e.tag=t.name
-                       )
-                       ORDER BY t.name
-                   )
-               ), '') AS tags,
-               COALESCE(x.ocr_text, '') AS ocr_text,
-               COALESCE(x.caption, '') AS caption
-        FROM assets a
-        LEFT JOIN text_data x ON x.asset_id = a.id
-        WHERE a.id = ?
-        """,
-        (asset_id,),
-    ).fetchone()
-    if replace:
-        delete_search_rows(con, [asset_id])
-    if row:
-        con.execute(
-            "INSERT INTO search_fts(asset_id, path, folder, tags, ocr_text, caption) VALUES (?, ?, ?, ?, ?, ?)",
-            (asset_id, row["relative_path"], row["folder"], row["tags"], row["ocr_text"], row["caption"]),
-        )
+def rebuild_search_row(con: sqlite3.Connection, asset_id: int) -> None:
+    """Write the photo's row in the search table, replacing the one it has."""
+    delete_search_rows(con, [asset_id])
+    con.execute(INSERT_SEARCH_ROWS + " WHERE a.id = ?", (asset_id,))
 
 
 def _remove_missing_assets(con: sqlite3.Connection, asset_ids: list[int]) -> int:
@@ -1275,16 +1305,13 @@ def _index_file(con: sqlite3.Connection, path: Path, rel: Path, stat: os.stat_re
     rel_text = rel.as_posix()
     folder = rel.parent.as_posix()
     latitude, longitude = (None, None) if placeholder else extract_gps_coordinates(path)
-    if not con.in_transaction:
-        # So nothing else can add this photo between the check and the insert.
-        con.execute("BEGIN IMMEDIATE")
     # Moved to the trash since the walk listed it: saving it now would take its
-    # record back out of the trash.
+    # record back out of the trash. The write lock keeps that from happening
+    # between this check and the save.
+    if not con.in_transaction:
+        con.execute("BEGIN IMMEDIATE")
     if not path.is_file():
         return False
-    new_photo = con.execute(
-        "SELECT 1 FROM assets WHERE relative_path = ?", (rel_text,)
-    ).fetchone() is None
     con.execute(
         """
         INSERT INTO assets(path, relative_path, folder, filename, extension, media_type,
@@ -1329,7 +1356,7 @@ def _index_file(con: sqlite3.Connection, path: Path, rel: Path, stat: os.stat_re
     set_source_tags(con, asset_id, "folder_rule", folder_names)
     apply_asset_annotation(con, asset_id, rel_text)
     con.execute("INSERT OR IGNORE INTO text_data(asset_id) VALUES (?)", (asset_id,))
-    rebuild_search_row(con, asset_id, replace=not new_photo)
+    rebuild_search_row(con, asset_id)
     return True
 
 
@@ -1357,12 +1384,6 @@ def scan_library(
         raise FileNotFoundError(f"The photo folder is not available: {root}")
     con = connect(db_path)
     started = utc_now()
-    # A new photo is given its search row without looking for an old one, so
-    # none may be left over under an id that SQLite can hand out again.
-    con.execute("DELETE FROM search_fts WHERE asset_id NOT IN (SELECT id FROM assets)")
-    # Saved at once, so that the walk does not hold the write lock before it has
-    # something of its own to change.
-    con.commit()
     known = {row["relative_path"]: row for row in con.execute(
         "SELECT id, relative_path, size_bytes, mtime_ns, content_hash, metadata_scanned, "
         "location_scanned, tags_scanned, date_scanned, visual_scanned, facets_scanned, in_review_bin FROM assets"
@@ -1540,17 +1561,14 @@ def scan_library(
                 news = by_stat_new.get(key, [])
                 if len(olds) == 1 and len(news) == 1:
                     pairs.append((olds[0], news[0]))
-            new_rows = {new_rel: con.execute(
-                "SELECT id FROM assets WHERE relative_path=?", (new_rel,)
-            ).fetchone() for _old_rel, new_rel in pairs}
-            # The moved photos' search rows go in one pass.
-            delete_search_rows(con, [int(known[old_rel]["id"]) for old_rel, _new_rel in pairs]
-                               + [int(row["id"]) for row in new_rows.values() if row])
             for old_rel, new_rel in pairs:
                 item = held.pop(new_rel)
                 old_id = int(known[old_rel]["id"])
-                if new_rows[new_rel]:
-                    con.execute("DELETE FROM assets WHERE id=?", (int(new_rows[new_rel]["id"]),))
+                new_row = con.execute("SELECT id FROM assets WHERE relative_path=?", (new_rel,)).fetchone()
+                if new_row:
+                    new_id = int(new_row["id"])
+                    delete_search_rows(con, [new_id])
+                    con.execute("DELETE FROM assets WHERE id=?", (new_id,))
                 new_path = str(root / new_rel)
                 new_folder = str(Path(new_rel).parent.as_posix())
                 new_filename = Path(new_rel).name
@@ -1593,7 +1611,7 @@ def scan_library(
                             con.execute("INSERT OR IGNORE INTO folder_tags(folder,tag) VALUES(?,?)", (new_folder, tag))
                         folder_names = inferred
                 set_source_tags(con, old_id, "folder_rule", folder_names)
-                rebuild_search_row(con, old_id, replace=False)
+                rebuild_search_row(con, old_id)
                 missing.discard(old_rel)
             con.commit()
             counts["changed"] += len(pairs)

@@ -9017,7 +9017,7 @@ class SearchHandler(BaseHTTPRequestHandler):
             con.execute("DELETE FROM asset_tags WHERE asset_id=?", (row["asset_id"],))
             con.execute("DELETE FROM asset_people WHERE asset_id=?", (row["asset_id"],))
             con.execute("DELETE FROM face_embeddings WHERE asset_id=?", (row["asset_id"],))
-            con.execute("DELETE FROM search_fts WHERE asset_id=?", (row["asset_id"],))
+            delete_search_rows(con, [row["asset_id"]])
             con.execute("DELETE FROM assets WHERE id=?", (row["asset_id"],))
             con.execute("DELETE FROM review_bin WHERE id=?", (review_id,))
         self.send_json({"ok": True})

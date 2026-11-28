@@ -14,7 +14,7 @@ import photo_index
 
 
 class ScanRemovalTests(unittest.TestCase):
-    """Removing many photos is saved a batch at a time and reads the search table once per batch."""
+    """Removing many photos is saved a batch at a time."""
 
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -56,22 +56,9 @@ class ScanRemovalTests(unittest.TestCase):
 
     def assert_one_search_row_per_photo(self):
         self.assertEqual(
-            self.query("SELECT asset_id, path FROM search_fts ORDER BY asset_id"),
-            self.query("SELECT id, relative_path FROM assets ORDER BY id"),
+            self.query("SELECT rowid, asset_id, path FROM search_fts ORDER BY rowid"),
+            self.query("SELECT id, id, relative_path FROM assets ORDER BY id"),
         )
-
-    def traced_scan(self, **kwargs):
-        statements: list[str] = []
-        real_connect = photo_index.connect
-
-        def connect(path):
-            con = real_connect(path)
-            con.set_trace_callback(statements.append)
-            return con
-
-        with patch.object(photo_index, "connect", connect):
-            result = self.scan(**kwargs)
-        return result, [text for text in statements if text.startswith("DELETE FROM search_fts")]
 
     def delete_leavers(self):
         shutil.rmtree(self.library / "gone")
@@ -80,16 +67,13 @@ class ScanRemovalTests(unittest.TestCase):
         self.delete_leavers()
         removed: list[int] = []
 
-        result, search_deletes = self.traced_scan(
-            progress=lambda counts: removed.append(counts["removed"]))
+        result = self.scan(progress=lambda counts: removed.append(counts["removed"]))
 
         self.assertEqual(result, 0)
         self.assertEqual(self.names(), ["kept0.jpg", "kept1.jpg"])
         self.assert_one_search_row_per_photo()
         self.assertEqual(self.query("SELECT COUNT(*) FROM text_data")[0][0], 2)
         self.assertEqual(sorted(set(removed)), [0, 3, 6, 8])
-        # One for leftover rows at the start, then one for each of three batches.
-        self.assertEqual(len(search_deletes), 4)
 
     def test_other_work_can_write_between_batches(self):
         self.delete_leavers()
@@ -150,7 +134,7 @@ class ScanRemovalTests(unittest.TestCase):
         self.assertEqual(self.names(), ["kept0.jpg", "kept1.jpg", "leaving6.jpg", "leaving7.jpg"])
         self.assert_one_search_row_per_photo()
 
-    def test_moved_photos_keep_their_tags_with_one_search_delete_for_all(self):
+    def test_moved_photos_keep_their_tags_and_search_rows(self):
         con = photo_index.connect(self.database)
         ids = dict(con.execute("SELECT filename, id FROM assets"))
         for name, asset_id in ids.items():
@@ -160,22 +144,20 @@ class ScanRemovalTests(unittest.TestCase):
         con.close()
         (self.library / "gone").rename(self.library / "moved")
 
-        result, search_deletes = self.traced_scan()
+        self.assertEqual(self.scan(), 0)
 
-        self.assertEqual(result, 0)
         self.assertEqual(dict(self.query("SELECT filename, id FROM assets")), ids)
         self.assert_one_search_row_per_photo()
         for path, tags in self.query("SELECT path, tags FROM search_fts"):
             self.assertIn(f"invented {path.rsplit('/', 1)[-1]}", tags)
         self.assertEqual(sum(path.startswith("moved/") for (path,) in self.query("SELECT path FROM search_fts")), 8)
-        # Leftover rows at the start, then the moved photos together.
-        self.assertEqual(len(search_deletes), 2)
 
     def test_a_new_photo_does_not_inherit_a_leftover_search_row(self):
         next_id = self.query("SELECT MAX(id) FROM assets")[0][0] + 1
         con = sqlite3.connect(self.database)
         with con:
-            con.execute("INSERT INTO search_fts(asset_id, path) VALUES (?, 'leftover.jpg')", (next_id,))
+            con.execute("INSERT INTO search_fts(rowid, asset_id, path) VALUES (?, ?, 'leftover.jpg')",
+                        (next_id, next_id))
         con.close()
         Image.new("RGB", (16, 16), (1, 2, 3)).save(self.library / "added.jpg")
 
