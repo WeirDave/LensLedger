@@ -22,8 +22,9 @@ import sqlite3
 import subprocess
 import sys
 import time
+from itertools import chain
 from pathlib import Path
-from typing import Callable
+from typing import Callable, NamedTuple
 
 from PIL import ExifTags, Image, ImageOps
 
@@ -54,6 +55,8 @@ SQLITE_BUSY_TIMEOUT_MS = 30_000
 # queue writers, and retries at intervals of up to a tenth of a second.
 REMOVAL_BATCH = 500
 REMOVAL_PAUSE_SECONDS = 0.1
+# New and changed photos a scan reads between two saves.
+SCAN_SAVE_EVERY = 500
 # Photos named in one delete from the search table. asset_id is not indexed
 # there, so each statement reads the whole table however many photos it names.
 SEARCH_DELETE_CHUNK = 10_000
@@ -1266,6 +1269,80 @@ def _remove_missing_assets(con: sqlite3.Connection, asset_ids: list[int]) -> int
     return len(gone)
 
 
+def _index_file(con: sqlite3.Connection, path: Path, rel: Path, stat: os.stat_result,
+                placeholder: bool, file_hash: str) -> bool:
+    """Read a new or changed file and record it. False if it is no longer there."""
+    rel_text = rel.as_posix()
+    folder = rel.parent.as_posix()
+    latitude, longitude = (None, None) if placeholder else extract_gps_coordinates(path)
+    if not con.in_transaction:
+        # So nothing else can add this photo between the check and the insert.
+        con.execute("BEGIN IMMEDIATE")
+    # Moved to the trash since the walk listed it: saving it now would take its
+    # record back out of the trash.
+    if not path.is_file():
+        return False
+    new_photo = con.execute(
+        "SELECT 1 FROM assets WHERE relative_path = ?", (rel_text,)
+    ).fetchone() is None
+    con.execute(
+        """
+        INSERT INTO assets(path, relative_path, folder, filename, extension, media_type,
+                           size_bytes, mtime_ns, metadata_scanned, location_scanned,
+                           gps_latitude, gps_longitude, capture_date, date_scanned,
+                           visual_hash, visual_scanned, content_hash, indexed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(relative_path) DO UPDATE SET
+            path=excluded.path, folder=excluded.folder, filename=excluded.filename,
+            extension=excluded.extension, media_type=excluded.media_type,
+            size_bytes=excluded.size_bytes, mtime_ns=excluded.mtime_ns,
+            in_review_bin=0,
+            metadata_scanned=excluded.metadata_scanned,
+            location_scanned=excluded.location_scanned,
+            gps_latitude=excluded.gps_latitude,
+            gps_longitude=excluded.gps_longitude,
+            capture_date=excluded.capture_date,
+            date_scanned=excluded.date_scanned,
+            visual_hash=excluded.visual_hash, visual_scanned=excluded.visual_scanned,
+            content_hash=excluded.content_hash, indexed_at=excluded.indexed_at,
+            scan_error=''
+        """,
+        (str(path), rel_text, folder, path.name, path.suffix.lower(), media_type(path),
+         stat.st_size, stat.st_mtime_ns, 0 if placeholder else 1, 0 if placeholder else 1,
+         latitude, longitude,
+         capture_date_from_path(path) if placeholder else capture_date_for(path),
+         0 if placeholder else CAPTURE_DATE_VERSION,
+         "" if placeholder else visual_hash(path), 0 if placeholder else VISUAL_HASH_VERSION,
+         file_hash, utc_now()),
+    )
+    asset_id = int(con.execute("SELECT id FROM assets WHERE relative_path = ?", (rel_text,)).fetchone()[0])
+    if not placeholder:
+        refresh_embedded_tags(con, asset_id, path)
+        store_facets(con, asset_id, path)
+    folder_names = [r[0] for r in con.execute("SELECT tag FROM folder_tags WHERE folder = ?", (folder,))]
+    if not folder_names:
+        inferred = infer_tags(folder)
+        if inferred:
+            for tag in inferred:
+                con.execute("INSERT OR IGNORE INTO folder_tags(folder, tag) VALUES (?, ?)", (folder, tag))
+            folder_names = inferred
+    set_source_tags(con, asset_id, "folder_rule", folder_names)
+    apply_asset_annotation(con, asset_id, rel_text)
+    con.execute("INSERT OR IGNORE INTO text_data(asset_id) VALUES (?)", (asset_id,))
+    rebuild_search_row(con, asset_id, replace=not new_photo)
+    return True
+
+
+class _HeldFile(NamedTuple):
+    """A file at a new path that may be an indexed photo, moved or renamed."""
+    path: Path
+    rel: Path
+    size_bytes: int
+    mtime_ns: int
+    content_hash: str
+    rating: int | None
+
+
 def scan_library(
     root: Path,
     db_path: Path,
@@ -1280,14 +1357,28 @@ def scan_library(
         raise FileNotFoundError(f"The photo folder is not available: {root}")
     con = connect(db_path)
     started = utc_now()
-    run_id = con.execute("INSERT INTO runs(started_at) VALUES (?)", (started,)).lastrowid
     # A new photo is given its search row without looking for an old one, so
     # none may be left over under an id that SQLite can hand out again.
     con.execute("DELETE FROM search_fts WHERE asset_id NOT IN (SELECT id FROM assets)")
+    # Saved at once, so that the walk does not hold the write lock before it has
+    # something of its own to change.
+    con.commit()
     known = {row["relative_path"]: row for row in con.execute(
-        "SELECT id, relative_path, size_bytes, mtime_ns, metadata_scanned, "
+        "SELECT id, relative_path, size_bytes, mtime_ns, content_hash, metadata_scanned, "
         "location_scanned, tags_scanned, date_scanned, visual_scanned, facets_scanned, in_review_bin FROM assets"
     )}
+    known_by_hash: dict[str, list[str]] = {}
+    known_by_stat: dict[tuple[int, int], list[str]] = {}
+    for rel_text, row in known.items():
+        if not row["in_review_bin"]:
+            if row["content_hash"]:
+                known_by_hash.setdefault(row["content_hash"], []).append(rel_text)
+            known_by_stat.setdefault((row["size_bytes"], row["mtime_ns"]), []).append(rel_text)
+    # Nothing is saved for these until the walk is over. Saved as new photos by
+    # a scan that then paused or stopped, they could no longer be paired with
+    # their old records, and the next scan would remove those, with their tags
+    # and people.
+    held: dict[str, _HeldFile] = {}
     seen: set[str] = set()
     counts: dict[str, int | bool | list] = {
         "scanned": 0, "changed": 0, "unchanged": 0, "removed": 0,
@@ -1299,6 +1390,25 @@ def scan_library(
     def report() -> None:
         if progress:
             progress(dict(counts))
+
+    def record_error(path: Path, rel_text: str, exc: Exception) -> None:
+        counts["errors"] += 1
+        error_text = str(exc)[:1000]
+        counts["error_details"].append({"path": rel_text, "error": error_text})
+        try:
+            con.execute(
+                "UPDATE assets SET scan_error=? WHERE relative_path=?",
+                (error_text, rel_text),
+            )
+        except Exception:
+            pass
+        print(f"ERROR\t{path}\t{exc}", file=sys.stderr)
+
+    def index_file(path: Path, rel: Path, stat: os.stat_result, placeholder: bool, file_hash: str) -> None:
+        if _index_file(con, path, rel, stat, placeholder, file_hash):
+            counts["changed"] += 1
+            if counts["changed"] % SCAN_SAVE_EVERY == 0:
+                con.commit()
 
     report()
 
@@ -1345,75 +1455,22 @@ def scan_library(
                     if counts["unchanged"] % 500 == 0:
                         con.commit()
                 continue
-            folder = rel.parent.as_posix()
-            latitude, longitude = (None, None) if placeholder else extract_gps_coordinates(path)
             file_hash = "" if placeholder else content_hash(path)
-            if not con.in_transaction:
-                # So nothing else can add this photo between the check and the insert.
-                con.execute("BEGIN IMMEDIATE")
-            new_photo = con.execute(
-                "SELECT 1 FROM assets WHERE relative_path = ?", (rel_text,)
-            ).fetchone() is None
-            con.execute(
-                """
-                INSERT INTO assets(path, relative_path, folder, filename, extension, media_type,
-                                   size_bytes, mtime_ns, metadata_scanned, location_scanned,
-                                   gps_latitude, gps_longitude, capture_date, date_scanned,
-                                   visual_hash, visual_scanned, content_hash, indexed_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(relative_path) DO UPDATE SET
-                    path=excluded.path, folder=excluded.folder, filename=excluded.filename,
-                    extension=excluded.extension, media_type=excluded.media_type,
-                    size_bytes=excluded.size_bytes, mtime_ns=excluded.mtime_ns,
-                    in_review_bin=0,
-                    metadata_scanned=excluded.metadata_scanned,
-                    location_scanned=excluded.location_scanned,
-                    gps_latitude=excluded.gps_latitude,
-                    gps_longitude=excluded.gps_longitude,
-                    capture_date=excluded.capture_date,
-                    date_scanned=excluded.date_scanned,
-                    visual_hash=excluded.visual_hash, visual_scanned=excluded.visual_scanned,
-                    content_hash=excluded.content_hash, indexed_at=excluded.indexed_at,
-                    scan_error=''
-                """,
-                (str(path), rel_text, folder, path.name, path.suffix.lower(), media_type(path),
-                 stat.st_size, stat.st_mtime_ns, 0 if placeholder else 1, 0 if placeholder else 1,
-                 latitude, longitude,
-                 capture_date_from_path(path) if placeholder else capture_date_for(path),
-                 0 if placeholder else CAPTURE_DATE_VERSION,
-                 "" if placeholder else visual_hash(path), 0 if placeholder else VISUAL_HASH_VERSION,
-                 file_hash, utc_now()),
-            )
-            asset_id = int(con.execute("SELECT id FROM assets WHERE relative_path = ?", (rel_text,)).fetchone()[0])
-            if not placeholder:
-                refresh_embedded_tags(con, asset_id, path)
-                store_facets(con, asset_id, path)
-            folder_names = [r[0] for r in con.execute("SELECT tag FROM folder_tags WHERE folder = ?", (folder,))]
-            if not folder_names:
-                inferred = infer_tags(folder)
-                if inferred:
-                    for tag in inferred:
-                        con.execute("INSERT OR IGNORE INTO folder_tags(folder, tag) VALUES (?, ?)", (folder, tag))
-                    folder_names = inferred
-            set_source_tags(con, asset_id, "folder_rule", folder_names)
-            apply_asset_annotation(con, asset_id, rel_text)
-            con.execute("INSERT OR IGNORE INTO text_data(asset_id) VALUES (?)", (asset_id,))
-            rebuild_search_row(con, asset_id, replace=not new_photo)
-            counts["changed"] += 1
-            if counts["changed"] % 500 == 0:
-                con.commit()
-        except Exception as exc:  # keep indexing the rest of the library
-            counts["errors"] += 1
-            error_text = str(exc)[:1000]
-            counts["error_details"].append({"path": rel_text, "error": error_text})
-            try:
-                con.execute(
-                    "UPDATE assets SET scan_error=? WHERE relative_path=?",
-                    (error_text, rel_text),
+            may_have_moved = old is None and any(
+                other not in seen for other in chain(
+                    known_by_hash.get(file_hash, ()),
+                    known_by_stat.get((stat.st_size, stat.st_mtime_ns), ()),
                 )
-            except Exception:
-                pass
-            print(f"ERROR\t{path}\t{exc}", file=sys.stderr)
+            )
+            if may_have_moved:
+                held[rel_text] = _HeldFile(
+                    path, rel, stat.st_size, stat.st_mtime_ns, file_hash,
+                    None if placeholder else extract_embedded_rating(path),
+                )
+            else:
+                index_file(path, rel, stat, placeholder, file_hash)
+        except Exception as exc:  # keep indexing the rest of the library
+            record_error(path, rel_text, exc)
         if int(counts["scanned"]) % 100 == 0:
             report()
 
@@ -1425,8 +1482,6 @@ def scan_library(
             # at all while the index holds some. Either is far more likely to be
             # a drive or share that is not really there than every photo being
             # deleted, so the index is left exactly as it was.
-            con.execute("DELETE FROM runs WHERE id=?", (run_id,))
-            con.commit()
             con.close()
             raise OSError(
                 f"No photos could be read from {root}. The folder may be offline or "
@@ -1444,23 +1499,26 @@ def scan_library(
                     "path": folder,
                     "error": "This folder could not be read. Its photos were left in the index.",
                 })
-        if missing:
+        if missing and held:
+            con.commit()
+            # The remapping is one transaction, with no save or pause inside
+            # it: a later scan could not pair up whatever was left over.
+            con.execute("BEGIN IMMEDIATE")
+            # The index was read before the walk. A photo trashed, removed or
+            # renamed since then is not pointed anywhere else.
+            current = {row["relative_path"]: row["id"] for row in con.execute(
+                "SELECT id, relative_path FROM assets WHERE in_review_bin=0"
+            )}
+            movable = sorted(rel for rel in missing if current.get(rel) == known[rel]["id"])
             orphan_hashes: dict[str, list[str]] = {}
-            for rel_text in missing:
-                row = con.execute(
-                    "SELECT content_hash FROM assets WHERE relative_path=?", (rel_text,)
-                ).fetchone()
-                h = row["content_hash"] if row else ""
+            for rel_text in movable:
+                h = known[rel_text]["content_hash"]
                 if h:
                     orphan_hashes.setdefault(h, []).append(rel_text)
             new_hashes: dict[str, str] = {}
-            for rel_text in seen - set(known.keys()):
-                row = con.execute(
-                    "SELECT content_hash FROM assets WHERE relative_path=?", (rel_text,)
-                ).fetchone()
-                h = row["content_hash"] if row else ""
-                if h and h not in new_hashes:
-                    new_hashes[h] = rel_text
+            for rel_text, item in held.items():
+                if item.content_hash:
+                    new_hashes.setdefault(item.content_hash, rel_text)
             pairs = [(orphans[0], new_hashes[h]) for h, orphans in orphan_hashes.items() if h in new_hashes]
             # The fingerprint covers the start of the file, where embedded
             # tags live, and older versions did not refresh it after writing
@@ -1470,53 +1528,46 @@ def scan_library(
             matched_old = {old for old, _new in pairs}
             matched_new = {new for _old, new in pairs}
             by_stat_old: dict[tuple, list[str]] = {}
-            for rel_text in missing - matched_old:
-                row = known[rel_text]
-                by_stat_old.setdefault((row["size_bytes"], row["mtime_ns"]), []).append(rel_text)
+            for rel_text in movable:
+                if rel_text not in matched_old:
+                    row = known[rel_text]
+                    by_stat_old.setdefault((row["size_bytes"], row["mtime_ns"]), []).append(rel_text)
             by_stat_new: dict[tuple, list[str]] = {}
-            for rel_text in seen - set(known.keys()) - matched_new:
-                row = con.execute(
-                    "SELECT size_bytes, mtime_ns FROM assets WHERE relative_path=?", (rel_text,)
-                ).fetchone()
-                if row:
-                    by_stat_new.setdefault((row["size_bytes"], row["mtime_ns"]), []).append(rel_text)
+            for rel_text, item in held.items():
+                if rel_text not in matched_new:
+                    by_stat_new.setdefault((item.size_bytes, item.mtime_ns), []).append(rel_text)
             for key, olds in by_stat_old.items():
                 news = by_stat_new.get(key, [])
                 if len(olds) == 1 and len(news) == 1:
                     pairs.append((olds[0], news[0]))
-            remapped = 0
             new_rows = {new_rel: con.execute(
-                "SELECT id, content_hash FROM assets WHERE relative_path=?", (new_rel,)
+                "SELECT id FROM assets WHERE relative_path=?", (new_rel,)
             ).fetchone() for _old_rel, new_rel in pairs}
-            # The moved photos' search rows go in one pass. This stays in the
-            # same transaction as the remapping below, with no save or pause
-            # inside it: a later scan could not pair up whatever was left over.
+            # The moved photos' search rows go in one pass.
             delete_search_rows(con, [int(known[old_rel]["id"]) for old_rel, _new_rel in pairs]
                                + [int(row["id"]) for row in new_rows.values() if row])
             for old_rel, new_rel in pairs:
+                item = held.pop(new_rel)
                 old_id = int(known[old_rel]["id"])
-                new_row = new_rows[new_rel]
-                if new_row:
-                    con.execute("UPDATE assets SET content_hash=? WHERE id=?", (new_row["content_hash"], old_id))
-                    new_id = int(new_row["id"])
-                    con.execute("DELETE FROM assets WHERE id=?", (new_id,))
+                if new_rows[new_rel]:
+                    con.execute("DELETE FROM assets WHERE id=?", (int(new_rows[new_rel]["id"]),))
                 new_path = str(root / new_rel)
                 new_folder = str(Path(new_rel).parent.as_posix())
                 new_filename = Path(new_rel).name
                 con.execute(
                     """UPDATE assets SET path=?, relative_path=?, folder=?, filename=?, extension=?,
-                       scan_error='', semantic_error='' WHERE id=?""",
-                    (new_path, new_rel, new_folder, new_filename, Path(new_rel).suffix.lower(), old_id),
+                       content_hash=?, scan_error='', semantic_error='' WHERE id=?""",
+                    (new_path, new_rel, new_folder, new_filename, Path(new_rel).suffix.lower(),
+                     item.content_hash, old_id),
                 )
                 # These are keyed by path, not by photo, so they would
                 # otherwise stay behind at the old path: the subject would
                 # be cleared, removed tags would return, and the last write
                 # could no longer be restored.
-                # The renamed file was scanned as a new photo first, and that
-                # read a rating from the file. What was recorded at the old path
-                # holds what such a read cannot know -- a rating set or cleared
-                # here -- so it replaces the new path's, and the two are then
-                # settled against the file again.
+                # What was recorded at the old path holds what reading the file
+                # cannot know -- a rating set or cleared here -- so it replaces
+                # anything at the new path, and the two are then settled against
+                # the file again.
                 had_rating_history = bool(con.execute(
                     "SELECT 1 FROM asset_ratings WHERE relative_path=? "
                     "UNION SELECT 1 FROM asset_rating_sync WHERE relative_path=?", (old_rel, old_rel)
@@ -1527,10 +1578,8 @@ def scan_library(
                 for table in ("asset_annotations", "asset_tag_exclusions", "asset_ratings", "asset_rating_sync"):
                     con.execute(f"UPDATE OR IGNORE {table} SET relative_path=? WHERE relative_path=?",
                                 (new_rel, old_rel))
-                if had_rating_history:
-                    renamed_rating = extract_embedded_rating(Path(new_path))
-                    if renamed_rating is not None:
-                        sync_rating_from_file(con, new_rel, renamed_rating)
+                if item.rating is not None:
+                    sync_rating_from_file(con, new_rel, item.rating)
                 con.execute("UPDATE metadata_publications SET relative_path=? WHERE relative_path=?",
                             (new_rel, old_rel))
                 apply_asset_annotation(con, old_id, new_rel)
@@ -1546,9 +1595,25 @@ def scan_library(
                 set_source_tags(con, old_id, "folder_rule", folder_names)
                 rebuild_search_row(con, old_id, replace=False)
                 missing.discard(old_rel)
-                remapped += 1
-            if remapped:
-                counts["changed"] += remapped
+            con.commit()
+            counts["changed"] += len(pairs)
+        # The held files that were paired with nothing are new photos after all.
+        for number, (rel_text, item) in enumerate(held.items(), 1):
+            if should_cancel and should_cancel():
+                counts["cancelled"] = True
+                break
+            try:
+                if item.path.is_file():
+                    stat = item.path.stat()
+                    placeholder = is_cloud_placeholder(stat, item.path)
+                    index_file(item.path, item.rel, stat, placeholder,
+                               "" if placeholder else content_hash(item.path))
+            except Exception as exc:
+                record_error(item.path, rel_text, exc)
+            if number % 100 == 0:
+                report()
+
+    if not counts["cancelled"]:
         counts["removing_total"] = len(missing)
         report()
         # Everything up to here is saved, so that removal holds the write lock
@@ -1565,9 +1630,10 @@ def scan_library(
             report()
 
     con.execute(
-        """UPDATE runs SET finished_at=?, scanned=?, changed=?, unchanged=?, removed=?, errors=?, cancelled=? WHERE id=?""",
-        (utc_now(), counts["scanned"], counts["changed"], counts["unchanged"], counts["removed"],
-         counts["errors"], int(bool(counts["cancelled"])), run_id),
+        """INSERT INTO runs(started_at, finished_at, scanned, changed, unchanged, removed, errors, cancelled)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (started, utc_now(), counts["scanned"], counts["changed"], counts["unchanged"], counts["removed"],
+         counts["errors"], int(bool(counts["cancelled"]))),
     )
     con.commit()
     con.close()

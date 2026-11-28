@@ -6,6 +6,12 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.55.1 — 2026-11-28
+
+- Pausing or stopping a library scan after photos had been moved or renamed no longer caused the next scan to drop their tags and people.
+- Moved and renamed photos, and copies of photos that had not yet been checked, appeared at their new location once the scan had looked at every file.
+- A rescan with no new or changed files no longer made other changes, such as moving a photo to the trash, wait for the scan to finish.
+
 ## 1.55.0 — 2026-11-28
 
 - The main page showed a notice, with a few of the photos, when a folder filled by auto-import was still named only for a date. **Name folders** opened the list; **Not now** hid the notice until another folder was filled.
