@@ -167,6 +167,12 @@ class VersionBadgeIsTheUpdateButton(unittest.TestCase):
         self.assertIn("pill.addEventListener('click', openUpdates)", source)
         self.assertIn("openMenuPanel('update', { check: true })", source)
 
+    def test_a_pending_restart_shows_the_dot(self):
+        source = script("theme.js")
+        self.assertIn("if (s.restart_ready) {", source)
+        self.assertIn("'Restart needed to run v' + s.on_disk_version", source)
+        self.assertNotIn("!s.restart_ready) {", source)
+
     def test_the_badge_has_no_double_click_action(self):
         # The open panel covers the badge, so a second click would close it.
         self.assertNotIn("'dblclick'", script("theme.js"))

@@ -212,9 +212,10 @@ document.addEventListener('DOMContentLoaded', function() {
 
 // The version badge in the page header doubles as the update button: a click
 // opens the updates panel and runs a check, whether or not a newer release is
-// already known. No double-click binding: the panel's backdrop covers the badge
-// after the first click, so a second click would close the panel again. The
-// panel itself lives on the home page, so every other page navigates there.
+// already known. A green dot marks a newer release or a pending restart. No
+// double-click binding: the panel's backdrop covers the badge after the first
+// click, so a second click would close the panel again. The panel itself lives
+// on the home page, so every other page navigates there.
 (function() {
   document.addEventListener('DOMContentLoaded', function() {
     var pill = document.querySelector('header .version');
@@ -236,13 +237,22 @@ document.addEventListener('DOMContentLoaded', function() {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openUpdates(); }
     });
 
+    function showDot(title) {
+      pill.classList.add('update-available');
+      pill.title = title;
+    }
+
     function watch(attempt) {
       fetch('/api/update/status').then(function(r) { return r.json(); }).then(function(s) {
-        pill.classList.toggle('update-checking', s.state === 'checking');
-        if (s.state === 'available' && s.release && !s.restart_ready) {
-          pill.classList.add('update-available');
-          pill.title = 'Update available: v' + s.release.version + '. Click to install';
-        } else if (s.state === 'checking' && attempt < 20) {
+        // A pending restart is known from the files on disk, so it does not wait
+        // for the release check, and it comes before any newer release.
+        var checking = s.state === 'checking' && !s.restart_ready;
+        pill.classList.toggle('update-checking', checking);
+        if (s.restart_ready) {
+          showDot('Restart needed to run v' + s.on_disk_version + '. Click to restart');
+        } else if (s.state === 'available' && s.release) {
+          showDot('Update available: v' + s.release.version + '. Click to install');
+        } else if (checking && attempt < 20) {
           setTimeout(function() { watch(attempt + 1); }, 700);
         }
       }).catch(function() {});
