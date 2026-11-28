@@ -6,6 +6,10 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.56.2 — 2026-11-28
+
+- A single click on the version badge in the top bar opened the **LensLedger updates** panel and checked for a new release, including when LensLedger was up to date. Previously a single click did nothing unless a newer release had already been found.
+
 ## 1.56.1 — 2026-11-28
 
 - Moving or renaming identical copies of a photo together no longer dropped the tags, people, ratings and subject of all but one. Copies were matched by file name, then by the names of the folders above them.

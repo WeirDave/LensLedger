@@ -159,12 +159,20 @@ class VersionBadgeIsTheUpdateButton(unittest.TestCase):
     def test_the_shared_script_wires_the_badge_on_every_page(self):
         source = script("theme.js")
         self.assertIn("header .version", source)
-        self.assertIn("'dblclick'", source)
         self.assertIn("/api/update/status", source)
         self.assertIn("update-available", source)
 
+    def test_one_click_checks_even_when_no_update_is_known(self):
+        source = script("theme.js")
+        self.assertIn("pill.addEventListener('click', openUpdates)", source)
+        self.assertIn("openMenuPanel('update', { check: true })", source)
+
+    def test_the_badge_has_no_double_click_action(self):
+        # The open panel covers the badge, so a second click would close it.
+        self.assertNotIn("'dblclick'", script("theme.js"))
+
     def test_other_pages_hand_over_to_the_home_page_panel(self):
-        self.assertIn("/?panel=update", script("theme.js"))
+        self.assertIn("/?panel=update&check=1", script("theme.js"))
         self.assertIn("get('check')==='1'", script("viewer.js"))
 
     def test_the_home_page_starts_a_check_when_asked(self):
