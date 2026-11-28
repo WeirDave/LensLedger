@@ -1476,11 +1476,16 @@ def scan_library(
     )}
     known_by_hash: dict[str, list[str]] = {}
     known_by_stat: dict[tuple[int, int], list[str]] = {}
+
+    def add_candidate(rel_text: str) -> None:
+        row = known[rel_text]
+        if row["content_hash"]:
+            known_by_hash.setdefault(row["content_hash"], []).append(rel_text)
+        known_by_stat.setdefault((row["size_bytes"], row["mtime_ns"]), []).append(rel_text)
+
     for rel_text, row in known.items():
         if not row["in_review_bin"]:
-            if row["content_hash"]:
-                known_by_hash.setdefault(row["content_hash"], []).append(rel_text)
-            known_by_stat.setdefault((row["size_bytes"], row["mtime_ns"]), []).append(rel_text)
+            add_candidate(rel_text)
     # Nothing is saved for these until the walk is over. Saved as new photos by
     # a scan that then paused or stopped, they could no longer be paired with
     # their old records, and the next scan would remove those, with their tags
@@ -1577,6 +1582,12 @@ def scan_library(
             if old is None and may_have_moved(stat, file_hash):
                 hold(path, rel, stat, placeholder, file_hash)
             else:
+                if old is not None:
+                    # The file can still be moved before the walk is over, and
+                    # is then matched on what it holds now.
+                    known[rel_text] = dict(old, content_hash=file_hash,
+                                           size_bytes=stat.st_size, mtime_ns=stat.st_mtime_ns)
+                    add_candidate(rel_text)
                 index_file(path, rel, stat, placeholder, file_hash)
         except Exception as exc:  # keep indexing the rest of the library
             record_error(path, rel_text, exc)

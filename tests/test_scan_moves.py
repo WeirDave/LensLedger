@@ -567,6 +567,65 @@ class MoveDuringScanTests(ScanFixture):
         # which holds the database until the second begins.
         self.assertGreaterEqual(len(writes), 4)
 
+    def edit(self, rel: str):
+        """Change the contents and modification time, as another program's save does."""
+        self.add(rel, 7, second=9)
+
+    def assert_edited_photo_kept(self, old: str, new: str):
+        # Tags read from the file are replaced by what the edited file holds, so
+        # only what LensLedger recorded about the photo is compared.
+        asset_id = self.ids[old]
+        _tags, people, rating, subject = self.details(new)
+        self.assertEqual(
+            (self.query("SELECT id FROM assets WHERE relative_path=?", (new,)), people, rating, subject),
+            ([(asset_id,)], [(f"Invented {asset_id}",)], [(1 + asset_id % 5,)], [(f"subject {old}",)]))
+        self.assertEqual(len(self.paths()), 3)
+        self.assertEqual(
+            self.query("SELECT asset_id, path FROM search_fts ORDER BY asset_id"),
+            self.query("SELECT id, relative_path FROM assets ORDER BY id"))
+
+    def test_a_photo_edited_since_the_last_scan_and_moved_during_the_walk_is_kept(self):
+        self.edit("aaa/aaa.jpg")
+        move = self.during_the_walk(2, lambda: self.move("aaa/aaa.jpg", "zzz/aaa.jpg"))
+
+        self.assertEqual(self.scan(should_cancel=move), 0)
+
+        self.assert_edited_photo_kept("aaa/aaa.jpg", "zzz/aaa.jpg")
+        self.assertEqual(self.scan(), 0)
+        self.assert_edited_photo_kept("aaa/aaa.jpg", "zzz/aaa.jpg")
+
+    def test_a_pause_after_an_edited_photo_moved_loses_nothing(self):
+        self.edit("aaa/aaa.jpg")
+        calls: list[None] = []
+
+        def move_then_pause() -> bool:
+            calls.append(None)
+            if len(calls) == 2:
+                self.move("aaa/aaa.jpg", "zzz/aaa.jpg")
+            return len(calls) == 4
+
+        self.assertEqual(self.scan(should_cancel=move_then_pause), 3)
+        self.assertEqual(self.scan(), 0)
+
+        self.assert_edited_photo_kept("aaa/aaa.jpg", "zzz/aaa.jpg")
+
+    def test_an_edited_photo_moved_while_it_is_being_read_is_kept(self):
+        self.edit("aaa/aaa.jpg")
+        source = (self.library / "aaa" / "aaa.jpg").resolve()
+        real = photo_index.extract_gps_coordinates
+
+        def move_while_reading(path):
+            if path == source:
+                self.move("aaa/aaa.jpg", "zzz/aaa.jpg")
+            return real(path)
+
+        with patch.object(photo_index, "extract_gps_coordinates", move_while_reading):
+            self.assertEqual(self.scan(), 0)
+
+        self.assert_edited_photo_kept("aaa/aaa.jpg", "zzz/aaa.jpg")
+        self.assertEqual(self.scan(), 0)
+        self.assert_edited_photo_kept("aaa/aaa.jpg", "zzz/aaa.jpg")
+
     def test_a_copy_made_during_the_walk_is_new_and_the_original_keeps_its_details(self):
         copy = self.during_the_walk(
             2, lambda: shutil.copy2(self.library / "aaa" / "aaa.jpg", self.library / "zzz" / "copy.jpg"))

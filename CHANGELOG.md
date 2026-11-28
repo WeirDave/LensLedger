@@ -6,6 +6,10 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.56.3 — 2026-11-28
+
+- A photo changed since the previous scan, then moved or renamed while a scan was running, kept its people, rating and subject once that scan had read the change. Previously the next scan removed them.
+
 ## 1.56.2 — 2026-11-28
 
 - A single click on the version badge in the top bar opened the **LensLedger updates** panel and checked for a new release, including when LensLedger was up to date. Previously a single click did nothing unless a newer release had already been found.
