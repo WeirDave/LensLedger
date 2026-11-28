@@ -6,6 +6,13 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.56.1 — 2026-11-28
+
+- Moving or renaming identical copies of a photo together no longer dropped the tags, people, ratings and subject of all but one. Copies were matched by file name, then by the names of the folders above them.
+- A photo moved or renamed while a scan was running no longer lost its tags, people, rating and subject.
+- A scan that could not find some photos looked through the library's folders a second time before removing them.
+- New copies of indexed photos appeared once the scan had looked at every file.
+
 ## 1.56.0 — 2026-11-28
 
 - **Write all tags** on the Publish photos page checked every tagged photo first, then asked before writing, showing how many photos needed writing and how many were already up to date. **Stop checking** ended the check.

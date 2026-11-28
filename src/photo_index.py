@@ -24,7 +24,7 @@ import sys
 import time
 from itertools import chain
 from pathlib import Path
-from typing import Callable, NamedTuple
+from typing import Callable, Iterable, NamedTuple
 
 from PIL import ExifTags, Image, ImageOps
 
@@ -1370,6 +1370,92 @@ class _HeldFile(NamedTuple):
     rating: int | None
 
 
+def _is_gone(path: Path) -> bool:
+    """Whether the file is certainly not there. One that cannot be looked at may be."""
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def _path_tail(rel_text: str, parts: int) -> str:
+    """The file name and as many of the folders above it as make up ``parts``."""
+    return "/".join(rel_text.split("/")[-parts:]).casefold()
+
+
+def _pair_moved_files(known: dict, movable: Iterable[str],
+                      held: dict[str, _HeldFile]) -> list[tuple[str, str]]:
+    """Decide which new file each moved or renamed photo became.
+
+    Returns (old path, new path) pairs, using each path at most once. A move or
+    rename keeps the size and the modification time to the nanosecond, so those
+    and the content fingerprint all agreeing is the strongest evidence.
+    Identical copies agree with each other too: they are told apart by file
+    name, then by as many folders above it as agree. Identical copies that were
+    all renamed cannot be told apart, and are paired in path order so that each
+    set of details stays with one of them.
+    """
+    olds = {rel: (known[rel]["content_hash"], (known[rel]["size_bytes"], known[rel]["mtime_ns"]))
+            for rel in sorted(movable)}
+    news = {rel: (item.content_hash, (item.size_bytes, item.mtime_ns))
+            for rel, item in sorted(held.items())}
+    deepest = max((rel.count("/") + 1 for rel in chain(olds, news)), default=0)
+    pairs: list[tuple[str, str]] = []
+    paired_hashes: set[str] = set()
+
+    def identical(file_hash: str, stat: tuple[int, int]):
+        return (file_hash, stat) if file_hash else None
+
+    def fingerprint(file_hash: str, stat: tuple[int, int]):
+        return file_hash or None
+
+    def size_and_time(file_hash: str, stat: tuple[int, int]):
+        return stat
+
+    def match(evidence, name_parts: int = 0, only_if_alone: bool = False, one_per_hash: bool = False) -> None:
+        if not olds or not news:
+            return
+        groups: dict[object, tuple[list[str], list[str]]] = {}
+        for side, files in enumerate((olds, news)):
+            for rel, (file_hash, stat) in files.items():
+                key = evidence(file_hash, stat)
+                if key is not None:
+                    if name_parts:
+                        key = (key, _path_tail(rel, name_parts))
+                    groups.setdefault(key, ([], []))[side].append(rel)
+        for key, (old_rels, new_rels) in groups.items():
+            alone = len(old_rels) == 1 and len(new_rels) == 1
+            if only_if_alone and not alone:
+                continue
+            found = list(zip(old_rels, new_rels))
+            if one_per_hash and not alone:
+                found = [] if key in paired_hashes else found[:1]
+            for old_rel, new_rel in found:
+                old_hash = olds.pop(old_rel)[0]
+                if news.pop(new_rel)[0] == old_hash:
+                    paired_hashes.add(old_hash)
+                pairs.append((old_rel, new_rel))
+
+    def match_by_name(evidence, only_if_alone: bool = False) -> None:
+        for parts in range(deepest, 0, -1):
+            match(evidence, parts, only_if_alone)
+
+    match_by_name(identical)
+    match(identical)
+    match_by_name(fingerprint)
+    # A cloud-only file has no fingerprint, and older versions did not refresh
+    # one after writing tags, so the rest may be paired without it.
+    match_by_name(size_and_time, only_if_alone=True)
+    # The fingerprint covers only the start of a file. With neither name nor
+    # time to go with it, it pairs no more than one photo of those that share it.
+    match(fingerprint, one_per_hash=True)
+    match(size_and_time, only_if_alone=True)
+    return pairs
+
+
 def scan_library(
     root: Path,
     db_path: Path,
@@ -1431,6 +1517,17 @@ def scan_library(
             if counts["changed"] % SCAN_SAVE_EVERY == 0:
                 con.commit()
 
+    def may_have_moved(stat: os.stat_result, file_hash: str) -> bool:
+        # A photo already seen at its old path counts too: its file can be
+        # moved before the walk is over.
+        return file_hash in known_by_hash or (stat.st_size, stat.st_mtime_ns) in known_by_stat
+
+    def hold(path: Path, rel: Path, stat: os.stat_result, placeholder: bool, file_hash: str) -> None:
+        held[rel.as_posix()] = _HeldFile(
+            path, rel, stat.st_size, stat.st_mtime_ns, file_hash,
+            None if placeholder else extract_embedded_rating(path),
+        )
+
     report()
 
     unreadable: list[Path] = []
@@ -1477,17 +1574,8 @@ def scan_library(
                         con.commit()
                 continue
             file_hash = "" if placeholder else content_hash(path)
-            may_have_moved = old is None and any(
-                other not in seen for other in chain(
-                    known_by_hash.get(file_hash, ()),
-                    known_by_stat.get((stat.st_size, stat.st_mtime_ns), ()),
-                )
-            )
-            if may_have_moved:
-                held[rel_text] = _HeldFile(
-                    path, rel, stat.st_size, stat.st_mtime_ns, file_hash,
-                    None if placeholder else extract_embedded_rating(path),
-                )
+            if old is None and may_have_moved(stat, file_hash):
+                hold(path, rel, stat, placeholder, file_hash)
             else:
                 index_file(path, rel, stat, placeholder, file_hash)
         except Exception as exc:  # keep indexing the rest of the library
@@ -1520,55 +1608,58 @@ def scan_library(
                     "path": folder,
                     "error": "This folder could not be read. Its photos were left in the index.",
                 })
-        if missing and held:
+        if len(_pair_moved_files(known, missing, held)) < len(missing):
+            # A photo moved during the walk into a folder already listed was
+            # seen in neither place. Look once more before its record, with its
+            # tags and people, is removed.
+            con.commit()
+            for path, rel in iter_media(root):
+                if should_cancel and should_cancel():
+                    counts["cancelled"] = True
+                    break
+                rel_text = rel.as_posix()
+                if rel_text in seen:
+                    continue
+                if rel_text in known:
+                    missing.discard(rel_text)
+                    continue
+                try:
+                    stat = path.stat()
+                    placeholder = is_cloud_placeholder(stat, path)
+                    file_hash = "" if placeholder else content_hash(path)
+                    # Any other file that appeared is left for the next scan.
+                    if may_have_moved(stat, file_hash):
+                        counts["scanned"] += 1
+                        counts["placeholders"] += int(placeholder)
+                        hold(path, rel, stat, placeholder, file_hash)
+                except Exception as exc:
+                    record_error(path, rel_text, exc)
+
+    if not counts["cancelled"]:
+        # Photos seen at their old path whose files have left it since.
+        possible = set(chain.from_iterable(chain(
+            (known_by_hash.get(key, ()) for key in {item.content_hash for item in held.values()}),
+            (known_by_stat.get(key, ()) for key in {(item.size_bytes, item.mtime_ns) for item in held.values()}),
+        )))
+        left = {rel for rel in possible & seen if _is_gone(root / rel)}
+        if held and (missing or left):
             con.commit()
             # The remapping is one transaction, with no save or pause inside
             # it: a later scan could not pair up whatever was left over.
             con.execute("BEGIN IMMEDIATE")
             # The index was read before the walk. A photo trashed, removed or
-            # renamed since then is not pointed anywhere else.
-            current = {row["relative_path"]: row["id"] for row in con.execute(
-                "SELECT id, relative_path FROM assets WHERE in_review_bin=0"
-            )}
-            movable = sorted(rel for rel in missing if current.get(rel) == known[rel]["id"])
-            orphan_hashes: dict[str, list[str]] = {}
-            for rel_text in movable:
-                h = known[rel_text]["content_hash"]
-                if h:
-                    orphan_hashes.setdefault(h, []).append(rel_text)
-            new_hashes: dict[str, str] = {}
-            for rel_text, item in held.items():
-                if item.content_hash:
-                    new_hashes.setdefault(item.content_hash, rel_text)
-            pairs = [(orphans[0], new_hashes[h]) for h, orphans in orphan_hashes.items() if h in new_hashes]
-            # The fingerprint covers the start of the file, where embedded
-            # tags live, and older versions did not refresh it after writing
-            # tags -- so a moved photo can carry a stale one. A rename or move
-            # keeps the size and the modification time to the nanosecond, so
-            # a pair that is unique on both sides is the same photo.
-            matched_old = {old for old, _new in pairs}
-            matched_new = {new for _old, new in pairs}
-            by_stat_old: dict[tuple, list[str]] = {}
-            for rel_text in movable:
-                if rel_text not in matched_old:
-                    row = known[rel_text]
-                    by_stat_old.setdefault((row["size_bytes"], row["mtime_ns"]), []).append(rel_text)
-            by_stat_new: dict[tuple, list[str]] = {}
-            for rel_text, item in held.items():
-                if rel_text not in matched_new:
-                    by_stat_new.setdefault((item.size_bytes, item.mtime_ns), []).append(rel_text)
-            for key, olds in by_stat_old.items():
-                news = by_stat_new.get(key, [])
-                if len(olds) == 1 and len(news) == 1:
-                    pairs.append((olds[0], news[0]))
+            # renamed since then is not pointed anywhere else, and a path that
+            # has gained a record since then is not given to another.
+            rows = con.execute("SELECT id, relative_path, in_review_bin FROM assets").fetchall()
+            current = {row["relative_path"]: row["id"] for row in rows if not row["in_review_bin"]}
+            taken = {row["relative_path"] for row in rows}
+            movable = [rel for rel in missing | left
+                       if current.get(rel) == known[rel]["id"] and (rel in missing or _is_gone(root / rel))]
+            pairs = _pair_moved_files(
+                known, movable, {rel: item for rel, item in held.items() if rel not in taken})
             for old_rel, new_rel in pairs:
                 item = held.pop(new_rel)
                 old_id = int(known[old_rel]["id"])
-                new_row = con.execute("SELECT id FROM assets WHERE relative_path=?", (new_rel,)).fetchone()
-                if new_row:
-                    new_id = int(new_row["id"])
-                    delete_search_rows(con, [new_id])
-                    con.execute("DELETE FROM assets WHERE id=?", (new_id,))
                 new_path = str(root / new_rel)
                 new_folder = str(Path(new_rel).parent.as_posix())
                 new_filename = Path(new_rel).name
