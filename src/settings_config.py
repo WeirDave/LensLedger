@@ -44,6 +44,7 @@ DEFAULTS: dict[str, object] = {
         "auto_classify": True,
         "classify_threshold": 0.19,
         "classify_top_n": 5,
+        "keep_write_copies": False,
         "backup_keep_days": 30,
         "backup_max_gb": 20,
     },
@@ -88,6 +89,7 @@ _RULES: dict[tuple[str, str], tuple[str, float | None, float | None, str]] = {
     ("publish", "auto_classify"): ("bool", None, None, "Automatic classification"),
     ("publish", "classify_threshold"): ("float", 0, 1, "Classification threshold"),
     ("publish", "classify_top_n"): ("int", 1, 100, "Classification tags per photo"),
+    ("publish", "keep_write_copies"): ("bool", None, None, "Keep safety copies after writing tags"),
     ("publish", "backup_keep_days"): ("int", 0, 36500, "Days to keep photo safety copies"),
     ("publish", "backup_max_gb"): ("float", 0, 100000, "Total size limit for safety copies"),
 }

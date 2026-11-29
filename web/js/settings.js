@@ -132,6 +132,7 @@ function collectSettings(){
   s.publish.sidecar_types={};
   document.querySelectorAll('[data-sidecar-type]').forEach(box=>{s.publish.sidecar_types[box.dataset.sidecarType]=box.checked});
   s.publish.auto_classify=c('autoClassify');
+  s.publish.keep_write_copies=c('keepWriteCopies');
   s.publish.backup_keep_days=Math.max(0,n('backupKeepDays'));
   s.publish.backup_max_gb=Math.max(0,n('backupMaxGb'));
   return s;

@@ -26,26 +26,21 @@ async function loadPending() {
 function renderPending(data) {
   const { people, total_photos } = data;
   const summary = $('publishSummary');
+  const section = $('namesWaiting');
   if (!people.length) {
-    summary.innerHTML = '';
-    const nothing = document.createElement('div');
-    nothing.className = 'nothing-pending';
-    nothing.textContent = 'All confirmed names have been published to photo metadata. Nothing to do.';
-    summary.after(nothing);
-    $('publishTableWrap').hidden = true;
-    $('publishActions').hidden = true;
-    $('globalProgress').textContent = 'Up to date';
+    summary.textContent = 'No newly named people are waiting to be written.';
+    if (section) section.hidden = true;
+    $('globalProgress').textContent = '';
     return;
   }
   const totalTags = people.reduce((s, p) => s + p.pending, 0);
   summary.innerHTML = '<span class="count">' + total_photos.toLocaleString() + '</span>'
-    + '<span class="label">photo' + (total_photos === 1 ? '' : 's') + ' need metadata updates'
+    + '<span class="label">photo' + (total_photos === 1 ? ' has' : 's have') + ' newly named people waiting'
     + ' (' + totalTags.toLocaleString() + ' name tag' + (totalTags === 1 ? '' : 's')
     + ' across ' + people.length.toLocaleString() + ' ' + (people.length === 1 ? 'person' : 'people') + ')</span>';
-  const wrap = $('publishTableWrap');
   const table = document.createElement('table');
   table.className = 'publish-table';
-  table.innerHTML = '<thead><tr><th>Person</th><th class="count">Unpublished photos</th></tr></thead>';
+  table.innerHTML = '<thead><tr><th>Person</th><th class="count">Photos waiting</th></tr></thead>';
   const tbody = document.createElement('tbody');
   people.forEach(p => {
     const tr = document.createElement('tr');
@@ -55,117 +50,11 @@ function renderPending(data) {
     tbody.append(tr);
   });
   table.append(tbody);
-  wrap.innerHTML = '';
-  wrap.append(table);
-  wrap.hidden = false;
-  $('publishActions').hidden = false;
-  $('globalProgress').textContent = total_photos.toLocaleString() + ' photo' + (total_photos === 1 ? '' : 's') + ' pending';
+  $('publishTableWrap').replaceChildren(table);
+  if (section) section.hidden = false;
+  $('globalProgress').textContent = total_photos.toLocaleString() + ' photo'
+    + (total_photos === 1 ? '' : 's') + ' with new names';
 }
-
-$('publishAll').onclick = async () => {
-  $('publishAll').disabled = true;
-  $('publishActions').hidden = true;
-  $('publishTableWrap').hidden = true;
-  const progress = $('publishProgress');
-  progress.hidden = false;
-  $('progressText').textContent = 'Starting publish…';
-  $('progressFill').style.width = '0%';
-  $('globalProgress').textContent = 'Publishing…';
-  const pollId = setInterval(async () => {
-    try {
-      const r = await fetch('/api/publish/progress');
-      const p = await r.json();
-      if (p.state === 'running' && p.total > 0) {
-        const pct = Math.round((p.done / p.total) * 100);
-        $('progressFill').style.width = pct + '%';
-        $('progressText').textContent = p.done + ' of ' + p.total + ' photos';
-        $('globalProgress').textContent = p.done + '/' + p.total;
-      }
-    } catch {}
-  }, 500);
-  try {
-    const result = await api('/api/publish/run', {});
-    clearInterval(pollId);
-    $('progressFill').style.width = '100%';
-    $('progressText').textContent = '';
-    progress.hidden = true;
-    const done = $('publishDone');
-    done.hidden = false;
-    $('publishSummary').innerHTML = '';
-    const failed = result.failed || [];
-    if (failed.length === 0) {
-      done.textContent = 'Published metadata to ' + result.published.toLocaleString()
-        + ' of ' + result.total.toLocaleString() + ' photo' + (result.total === 1 ? '' : 's') + '.';
-      $('globalProgress').textContent = 'Up to date';
-    } else {
-      done.innerHTML = '';
-      const p = document.createElement('p');
-      p.textContent = 'Published metadata to ' + result.published.toLocaleString()
-        + ' of ' + result.total.toLocaleString() + ' photo' + (result.total === 1 ? '' : 's') + '.';
-      done.append(p);
-      const details = document.createElement('details');
-      details.className = 'publish-failures';
-      details.open = true;
-      const summary = document.createElement('summary');
-      summary.textContent = failed.length + ' photo' + (failed.length === 1 ? '' : 's') + ' failed';
-      details.append(summary);
-      details.append(copyButton('Copy list', () => summary.textContent + ':\n' + failureLines(failed)));
-      const table = document.createElement('table');
-      table.className = 'publish-table';
-      table.innerHTML = '<thead><tr><th>File</th><th>Reason</th><th></th></tr></thead>';
-      const tbody = document.createElement('tbody');
-      failed.forEach(f => {
-        const tr = document.createElement('tr');
-        const pathTd = document.createElement('td');
-        const link = document.createElement('button');
-        link.className = 'reveal-link';
-        link.textContent = f.path;
-        link.title = 'Open containing folder';
-        link.onclick = () => api('/api/reveal-path', { path: f.path }).catch(() => {});
-        pathTd.append(link);
-        const reasonTd = document.createElement('td');
-        reasonTd.textContent = f.reason;
-        const hint = failureHint(f);
-        if (hint) reasonTd.append(hint);
-        const actionTd = document.createElement('td');
-        if (f.repairable === true) {
-          const btn = document.createElement('button');
-          btn.className = 'repair-btn';
-          btn.textContent = 'Repair';
-          btn.title = 'Re-save the picture to fix damaged image data. This is lossy; a backup is kept first.';
-          btn.onclick = async () => {
-            btn.disabled = true;
-            btn.textContent = 'Repairing…';
-            try {
-              await api('/api/publish/repair', { path: f.path });
-              btn.textContent = 'Repaired';
-              btn.classList.add('repaired');
-              reasonTd.textContent = 'Repaired — re-publish to write metadata';
-              reasonTd.style.color = 'var(--accent)';
-            } catch (e) {
-              btn.textContent = 'Failed';
-              btn.disabled = false;
-              btn.title = e.message;
-            }
-          };
-          actionTd.append(btn);
-        }
-        tr.append(pathTd, reasonTd, actionTd);
-        tbody.append(tr);
-      });
-      table.append(tbody);
-      details.append(table);
-      done.append(details);
-      $('globalProgress').textContent = failed.length + ' failed';
-    }
-  } catch (e) {
-    clearInterval(pollId);
-    $('progressText').textContent = 'Error: ' + e.message;
-    $('publishAll').disabled = false;
-    $('publishActions').hidden = false;
-    $('globalProgress').textContent = 'Publish failed';
-  }
-};
 
 // Menu and about (shared pattern); theme.js owns the theme toggle
 function openMenu(){$('menuPanel').classList.add('open');$('menuBackdrop').classList.add('open')}
@@ -247,6 +136,29 @@ function failureHint(item) {
   return hint;
 }
 
+function repairButton(path, why) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'repair-btn';
+  btn.textContent = 'Repair';
+  btn.title = 'Re-save the picture to fix damaged image data. This is lossy; a backup is kept first.';
+  btn.onclick = async () => {
+    btn.disabled = true;
+    btn.textContent = 'Repairing…';
+    try {
+      await api('/api/publish/repair', { path });
+      btn.textContent = 'Repaired';
+      btn.classList.add('repaired');
+      why.textContent = ' — repaired. Write outstanding tags again to write it.';
+    } catch (e) {
+      btn.textContent = 'Failed';
+      btn.disabled = false;
+      btn.title = e.message;
+    }
+  };
+  return btn;
+}
+
 function fileReport(title, className, items) {
   if (!items || !items.length) return null;
   const box = document.createElement('div');
@@ -266,6 +178,7 @@ function fileReport(title, className, items) {
     row.append(name, why);
     const hint = failureHint(item);
     if (hint) row.append(hint);
+    if (item.repairable === true) row.append(repairButton(item.path, why));
     list.append(row);
   });
   box.append(list);
@@ -342,21 +255,22 @@ async function confirmWriteTags(job) {
       + ' with tags need writing. Already up to date and left alone: '
       + job.up_to_date.toLocaleString() + '.',
   ];
+  if (job.new_names) {
+    lines.push(photoCount(job.new_names) + ' with newly named people '
+      + (job.new_names === 1 ? 'is' : 'are') + ' written first.');
+  }
   if (job.required_human) {
-    lines.push('Safety copies will need about ' + job.required_human + '. Free space: '
-      + job.free_human + '.');
+    lines.push(job.keep_copies
+      ? 'Safety copies will need about ' + job.required_human + '. Free space: '
+        + job.free_human + '.'
+      : 'Each photo is copied, written and checked, and the copy of a photo that passes '
+        + 'is then removed, so “Restore last publish” is not offered for it. To keep the '
+        + 'copies, turn on “Keep safety copies after writing tags” in Settings.');
   }
   if (job.skipped && job.skipped.length) {
     lines.push('Not written because Settings give the file type neither embedded tags '
       + 'nor a sidecar file: ' + photoCount(job.skipped.length) + '.');
   }
-  try {
-    const pending = await fetch('/api/publish/pending').then(r => r.json());
-    if (pending.total_photos) {
-      lines.push('To write only newly confirmed names, cancel and click “Publish all” '
-        + 'under People metadata (' + photoCount(pending.total_photos) + ').');
-    }
-  } catch {}
   const label = 'Write ' + photoCount(job.needs_writing);
   const confirmed = await askConfirm(label + '?', lines, label, false);
   if (!confirmed) {
@@ -377,6 +291,7 @@ async function pollWriteTags() {
     renderWriteTagsJob(job);
     if (job.state === 'running') return;
     stopWriteTagsPoll();
+    loadPending();
     if (job.state !== 'ready') return;
     confirmingWriteTags = true;
     $('writeAllTags').disabled = true;

@@ -542,7 +542,7 @@ def _configure_connection(con: sqlite3.Connection) -> sqlite3.Connection:
         # Publishing people and single-photo publishes recorded their write
         # only after it had finished and been verified, but left completed_at
         # empty, so every one was later reported as interrupted. Only
-        # "Write all tags" records a write before it happens.
+        # "Write outstanding tags" records a write before it happens.
         con.execute(
             "UPDATE metadata_publications SET completed_at=published_at "
             "WHERE completed_at IS NULL AND operation <> 'write_tags'"

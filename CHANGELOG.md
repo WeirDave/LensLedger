@@ -6,6 +6,15 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.57.0 — 2026-11-28
+
+- The **Publish photos** page had one **Write outstanding tags** button in place of **Write all tags** and **Publish all**. It wrote everything outstanding, with newly named people first.
+- Writing tags no longer erased a caption or title that a camera or another program had put in a photo. Text found in a picture no longer replaced such a caption. A subject typed in LensLedger still replaced the title.
+- **Write outstanding tags** removed each photo's safety copy once the photo passed its check, so only one copy took up room at a time. **Settings → Metadata publishing → Keep safety copies after writing tags** (off by default) kept them.
+- The check before writing answered from LensLedger's database without opening the photos, and finished far sooner.
+- A photo whose only tag was typed by hand, or whose only information was a subject, was included when writing.
+- Names written to a sidecar file by **Write outstanding tags** no longer stayed listed as waiting.
+
 ## 1.56.4 — 2026-11-28
 
 - The version badge in the top bar showed its green dot when the version in the LensLedger folder differed from the running one, as happens after a source checkout is updated. Clicking it opened the **LensLedger updates** panel, which offered **Restart to apply**.

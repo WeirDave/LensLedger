@@ -162,6 +162,11 @@ def publish_write_settings() -> dict:
             "sidecar_types": {key: every or default for key, default in defaults.items()}}
 
 
+def keep_write_copies() -> bool:
+    """Whether a tag-writing run keeps each safety copy after the photo passes its check."""
+    return bool(get_setting("publish", "keep_write_copies", default=False))
+
+
 def write_plan(suffix: str, write_mode: str = "", settings: dict | None = None) -> tuple[bool, bool]:
     """(embed, sidecar) for one file. An explicit write_mode -- the older
     request field -- overrides the settings: every file gets what that mode
@@ -796,6 +801,12 @@ def _exiftool_values(path: Path) -> dict[str, object]:
     return rows[0] if rows else {}
 
 
+def _iptc_utf8_value(path: Path, field: str) -> str:
+    result = _run_exiftool(["-j", "-G1", "-charset", "iptc=UTF8", f"-{field}", str(path)])
+    rows = json.loads(result.stdout)
+    return str(rows[0].get(field, "")) if rows else ""
+
+
 def create_verified_database_backup(db_path: Path) -> Path:
     """Create an SQLite online backup and refuse to keep an invalid copy."""
     source_path = db_path.resolve()
@@ -986,8 +997,8 @@ ACTION_LABELS = {
     "/api/classify/cancel": "Classify photos — stop requested",
     "/api/write-tags": "Write tags to one photo",
     "/api/write-tags/check": "Check which photos need tags written",
-    "/api/write-tags/batch": "Write all tags",
-    "/api/write-tags/cancel": "Write all tags — stop requested",
+    "/api/write-tags/batch": "Write outstanding tags",
+    "/api/write-tags/cancel": "Write outstanding tags — stop requested",
     "/api/publish": "Publish metadata to one photo",
     "/api/publish/run": "Publish people metadata",
     "/api/publish/restore": "Restore a photo from its safety copy",
@@ -2003,7 +2014,7 @@ def launcher_restart_marker() -> Path | None:
     return Path(value) if value else None
 
 class _AlreadyWritten(Exception):
-    """Raised inside a Write all tags step to skip a photo that is up to date."""
+    """Raised inside a Write outstanding tags step to skip a photo that is up to date."""
 
 
 def _explorer_window_titled(user32, folder_name: str):
@@ -2735,10 +2746,12 @@ class SearchHandler(BaseHTTPRequestHandler):
 <div class="field"><label for="watchInterval">Check interval (minutes)</label><input type="number" id="watchInterval" min="5" max="1440" value="{int(watch.get('interval_minutes', 5))}"><span class="hint">How often to check for new files when watching is enabled. Default: 5</span></div></section>
 <section class="card" id="metadata-publishing"><h2>Metadata publishing</h2><p>Control how LensLedger writes tags, people, and descriptions back to your photos: into the photo file itself, into a separate .xmp sidecar file next to it, or both, chosen per file type.</p>
 <div class="toggle-row"><label class="toggle-switch"><input type="checkbox" id="embedTags" {"checked" if write_settings["embed"] else ""}><span class="slider"></span></label><label for="embedTags">Embed tags in photo files</label></div>
-<span class="hint hint-under-toggle">Writes into JPEG, HEIC, PNG, WebP and TIFF files themselves, keeping a safety copy of each photo first.</span>
+<span class="hint hint-under-toggle">Writes into JPEG, HEIC, PNG, WebP and TIFF files themselves, making a safety copy of each photo first.</span>
 <div class="field sidecar-types"><span class="field-label">Sidecar (.xmp) files for</span><div class="sidecar-type-list">{sidecar_choices}</div><span class="hint">A sidecar is a separate file next to the photo that Lightroom, Capture One and other apps read. On by default only for file types that cannot carry embedded tags. When a type is off, LensLedger&rsquo;s own sidecar for a photo is moved to the safety copies the next time tags are embedded in it; sidecars written by other programs are never touched.</span></div>
 <div class="toggle-row"><label class="toggle-switch"><input type="checkbox" id="autoClassify" {"checked" if publish.get("auto_classify") else ""}><span class="slider"></span></label><label for="autoClassify">Auto-classify photos after meaning search</label></div>
-<span class="hint hint-under-toggle">Automatically tag photos with categories (landscape, portrait, food, etc.) using meaning search results.</span><div class="field"><label for="backupKeepDays">Keep photo safety copies for (days)</label><input type="number" id="backupKeepDays" min="0" max="3650" value="{int(publish.get('backup_keep_days', 30))}"><span class="hint">Embedded writes keep a full copy of each photo so the change can be undone. Once a copy is cleared that write can no longer be undone. 0 keeps them forever. Default: 30</span></div><div class="field"><label for="backupMaxGb">Total size limit for safety copies (GB)</label><input type="number" id="backupMaxGb" min="0" max="10000" step="1" value="{int(publish.get('backup_max_gb', 20))}"><span class="hint">When the copies exceed this, the oldest are cleared first, and those writes can no longer be undone. 0 means no limit. See current usage on the <a href="/scan-photos">Scan your photos</a> page. Default: 20</span></div></section>
+<span class="hint hint-under-toggle">Automatically tag photos with categories (landscape, portrait, food, etc.) using meaning search results.</span>
+<div class="toggle-row"><label class="toggle-switch"><input type="checkbox" id="keepWriteCopies" {"checked" if publish.get("keep_write_copies") else ""}><span class="slider"></span></label><label for="keepWriteCopies">Keep safety copies after writing tags</label></div>
+<span class="hint hint-under-toggle">Off: Write outstanding tags removes each photo&rsquo;s safety copy once the photo passes its check, so copies do not build up. On: the copies are kept, within the limits below, and each write can be undone. Single-photo writes keep theirs either way.</span><div class="field"><label for="backupKeepDays">Keep photo safety copies for (days)</label><input type="number" id="backupKeepDays" min="0" max="3650" value="{int(publish.get('backup_keep_days', 30))}"><span class="hint">A kept safety copy is a full copy of the photo, so the change can be undone. Once a copy is cleared that write can no longer be undone. 0 keeps them forever. Default: 30</span></div><div class="field"><label for="backupMaxGb">Total size limit for safety copies (GB)</label><input type="number" id="backupMaxGb" min="0" max="10000" step="1" value="{int(publish.get('backup_max_gb', 20))}"><span class="hint">When the copies exceed this, the oldest are cleared first, and those writes can no longer be undone. 0 means no limit. See current usage on the <a href="/scan-photos">Scan your photos</a> page. Default: 20</span></div></section>
 <section class="card" id="auto-import"><h2>Auto-import photos</h2><p>Automatically import new photos from a source folder and sort them into your library. <a href="/auto-import">Configure source, destination, and sorting rules →</a></p>
 <div class="toggle-row"><label class="toggle-switch"><input type="checkbox" id="ingestEnabled" {"checked" if ingest.get("enabled") else ""}><span class="slider"></span></label><label for="ingestEnabled">Enable automatic photo import</label></div>
 <div class="field"><label for="ingestInterval">Check interval (minutes)</label><input type="number" id="ingestInterval" min="5" max="1440" value="{int(ingest.get('interval_minutes', 10))}"><span class="hint">How often to check for new photos when import is enabled. Default: 10</span></div></section>
@@ -2962,8 +2975,8 @@ class SearchHandler(BaseHTTPRequestHandler):
 <p>Ratings are kept in LensLedger and shared with your photo files as an XMP star rating (<code>XMP:Rating</code>), the one Lightroom and most other programs use.</p>
 <ul>
 <li><strong>Scanning reads them.</strong> A rating already in a JPEG, HEIC, PNG, WebP or TIFF file shows up here for a photo you have not rated. Your first scan after updating reads every photo once. Ratings in RAW and video files, and in separate <code>.xmp</code> sidecar files, are not read.</li>
-<li><strong>Write all tags writes them.</strong> Your ratings go into the files, and into the <code>.xmp</code> sidecar if you use one. A photo you have not rated is never given a rating, and a rating another program put in its file is left alone.</li>
-<li><strong>If the two differ, the one that changed since LensLedger last looked at the file wins.</strong> Re-rate a photo in Lightroom and the new rating appears here on the next scan. Rate it here and the next <strong>Write all tags</strong> puts it in the file, with the safety copy keeping the old file. If both changed, yours wins.</li>
+<li><strong>Write outstanding tags writes them.</strong> Your ratings go into the files, and into the <code>.xmp</code> sidecar if you use one. A photo you have not rated is never given a rating, and a rating another program put in its file is left alone.</li>
+<li><strong>If the two differ, the one that changed since LensLedger last looked at the file wins.</strong> Re-rate a photo in Lightroom and the new rating appears here on the next scan. Rate it here and the next <strong>Write outstanding tags</strong> puts it in the file. If both changed, yours wins.</li>
 <li><strong>Clearing is yours.</strong> A rating you clear here stays cleared, and a rating that disappears from a file (a program that strips metadata, say) never clears yours. Lightroom's <em>rejected</em> flag is not read.</li>
 </ul>
 <h3>Primary subject</h3>
@@ -3101,23 +3114,25 @@ class SearchHandler(BaseHTTPRequestHandler):
 <li>Review the before/after comparison</li>
 <li>Click <strong>Publish</strong> to write the metadata</li>
 </ol>
-<h3>Write all tags</h3>
-<p>The <a href="/publish">Publish photos</a> page has a <strong>Write all tags</strong> button that writes everything LensLedger holds &mdash; auto-classified tags, confirmed people, the subject, any text found in the picture, and star ratings &mdash; into every photo with something to write.</p>
-<p>It first checks every tagged photo to find the ones that need writing, which can take several minutes on a large library; <strong>Stop checking</strong> ends the check. It then shows how many photos need writing, how many are already up to date and how much room the safety copies need, and writes nothing until the run is confirmed. If there is not enough room it says how short it is. The run shows progress and <strong>Stop writing</strong> stops it between photos, so nothing is left half-written. Anything a file cannot carry is listed underneath with the reason; a file that cannot hold embedded tags at all gets a sidecar file beside it instead and is named as having done so.</p>
+<h3>Write outstanding tags</h3>
+<p>The <a href="/publish">Publish photos</a> page has one <strong>Write outstanding tags</strong> button. It writes everything LensLedger holds &mdash; auto-classified tags, typed tags, confirmed people, the subject, any text found in the picture, and star ratings &mdash; into every photo that has changed since it was last written. People who have been named but not yet written are listed under <strong>Names waiting to be written</strong>, and their photos are written first.</p>
+<p>The button first checks which photos need writing. The check works from LensLedger&rsquo;s database without opening the photos, and <strong>Stop checking</strong> ends it. LensLedger then shows how many photos need writing and how many are already up to date, and writes nothing until the run is confirmed. If there is not enough room for the safety copies it says how short it is. The run shows progress and <strong>Stop writing</strong> stops it between photos, so nothing is left half-written.</p>
+<p>A caption or title that a camera or another program put in a photo is not erased. Text found in a picture is written as the caption only when the photo has no other caption. A subject typed in LensLedger replaces the title.</p>
+<p>Anything a file cannot carry is listed underneath with the reason, with a <strong>Repair</strong> button beside a damaged JPEG that can be repaired. A file that cannot hold embedded tags at all gets a sidecar file beside it instead and is named as having done so.</p>
 <h3>Activity log</h3>
-<p>Below the buttons, the <a href="/publish">Publish photos</a> page has an <strong>Activity log</strong> window that shows what LensLedger is doing as it happens &mdash; the same lines the terminal window prints. Starting <strong>Classify photos</strong> or <strong>Write all tags</strong> shows each step, each photo it could not handle, and how the run ended. <strong>Copy</strong> copies the lines and <strong>Clear</strong> empties the window; neither affects the log file. The lines include real photo paths, so remove them before sharing a copy or a screenshot.</p>
+<p>Below the buttons, the <a href="/publish">Publish photos</a> page has an <strong>Activity log</strong> window that shows what LensLedger is doing as it happens &mdash; the same lines the terminal window prints. Starting <strong>Classify photos</strong> or <strong>Write outstanding tags</strong> shows each step, each photo it could not handle, and how the run ended. <strong>Copy</strong> copies the lines and <strong>Clear</strong> empties the window; neither affects the log file. The lines include real photo paths, so remove them before sharing a copy or a screenshot.</p>
 <h3>Sidecar files</h3>
 <p><a href="/settings#metadata-publishing">Settings &gt; Metadata publishing &gt; Write mode</a> chooses where metadata goes: inside the photos, into <code>.xmp</code> companion files beside them, or both. Sidecar mode carries the same information and never modifies an original, which makes it the safer choice if you would rather your photos were not rewritten.</p>
 <p>An <code>.xmp</code> file another program created is never written over, and when several pictures share one name (<code>IMG_0001.jpg</code> and <code>IMG_0001.cr2</code>) only the one that cannot carry tags itself keeps its tags in the shared sidecar. Photos left out are listed under <strong>could not carry everything</strong> with the reason.</p>
 <h3>Safety features</h3>
 <ul>
-<li>A <strong>safety copy</strong> of the whole photo is made before every write, and checked against the original before anything changes</li>
+<li>A <strong>safety copy</strong> of the whole photo is made before every write, and checked against the original before anything changes. <strong>Write outstanding tags</strong> removes the copy once the photo passes its check, unless <a href="/settings#metadata-publishing">Keep safety copies after writing tags</a> is on</li>
 <li>After writing, LensLedger checks the picture itself is unchanged and puts the original back automatically if it is not</li>
 <li>Photos stored online only are refused rather than half-written</li>
 <li><strong>Restore last publish</strong> puts a photo back. It is offered only while the safety copy still exists &mdash; once copies are cleared, that write can no longer be undone</li>
 </ul>
 <h3>Auto-publishing</h3>
-<p>When you confirm people in <a href="/people">People</a>, their names are saved to the database. Use <a href="/publish">Publish photos</a> to write the names to your photos. <strong>Publish all</strong> follows the choices in <a href="/settings#metadata-publishing">Settings</a>: a file type set to a sidecar file gets an <code>.xmp</code> file and the photo itself is not changed, and one set to neither is listed as not written.</p>
+<p>Adding a person on an open photo, or using <strong>Save &amp; publish</strong> in People review, writes the names straight away. Names given to unidentified faces are saved in the database and written by <strong>Write outstanding tags</strong> on the <a href="/publish">Publish photos</a> page, which follows the choices in <a href="/settings#metadata-publishing">Settings</a>: a file type set to a sidecar file gets an <code>.xmp</code> file and the photo itself is not changed, and one set to neither is listed as skipped.</p>
 <div class="back-to-top"><a href="#top">Back to top</a></div>
 </section>
 
@@ -4466,14 +4481,15 @@ class SearchHandler(BaseHTTPRequestHandler):
 <header><div class="topbar"><button type="button" class="menu-toggle" id="menuToggle" aria-label="Open menu">☰</button><img src="/logo.png?v={APP_VERSION}" alt=""><div class="identity"><strong>{APP_NAME}</strong><small>Publish photos</small></div><span class="top-spacer"></span><span class="progress" id="globalProgress"></span><button type="button" class="theme-toggle" aria-label="Toggle theme"></button><span class="version">v{APP_VERSION}</span></div></header>
 {nav_menu("publish", str(self.library_root))}
 <main>
-<p class="intro">Names confirmed in People are saved to the database instantly, but the files on disk are updated here. Publishing writes person names into each photo&#x27;s XMP and IPTC tags, or into its sidecar file when Settings says so for that file type, so other apps (Lightroom, Google Photos, etc.) can read them. A safety backup is created before a photo itself is written.</p>
+<p class="intro">Changes made in LensLedger are saved in its database straight away. <strong>Write outstanding tags</strong> puts them into your photos, so other apps (Lightroom, Google Photos, etc.) can read them.</p>
 <section class="card" id="writeTagsSection">
 <h3>Write tags to photos</h3>
-<p>Write all accumulated metadata (auto-classified tags, people, subject, and any text found in the picture) to your photos. Choose whether that goes inside the photo files or into companion sidecar files in <a href="/settings#metadata-publishing">Settings</a>. Anything a particular file cannot carry is listed below the button rather than dropped.</p>
+<p>Writes names, tags, subjects, text found in pictures and star ratings to every photo that has changed since it was last written. Photos with newly named people go first. A caption or title already in a photo is not erased. Choose whether tags go inside the photo files or into sidecar files in <a href="/settings#metadata-publishing">Settings</a>. Anything a file cannot carry is listed below the buttons.</p>
+<div class="publish-summary" id="publishSummary"><div class="loading-spinner"></div> Loading&hellip;</div>
 <div class="publish-actions">
+<button type="button" class="primary-action" id="writeAllTags">Write outstanding tags</button>
 <button type="button" class="secondary" id="classifyPhotos">Classify photos</button>
 <button type="button" class="secondary" id="retagPhotos">Re-tag all photos</button>
-<button type="button" class="secondary" id="writeAllTags">Write all tags</button>
 <button type="button" class="secondary" id="cancelWriteTags" hidden>Stop writing</button>
 </div>
 <div class="classify-status" id="classifyStatus" hidden></div>
@@ -4489,17 +4505,10 @@ class SearchHandler(BaseHTTPRequestHandler):
 <pre class="code-body" id="activityLog" role="log" tabindex="0" aria-label="Activity log"></pre>
 </div>
 </section>
-<h3>People metadata</h3>
-<div class="publish-summary" id="publishSummary"><div class="loading-spinner"></div> Loading&hellip;</div>
-<div class="publish-table-wrap" id="publishTableWrap" hidden></div>
-<div class="publish-actions" id="publishActions" hidden>
-<button type="button" class="primary-action" id="publishAll">Publish all</button>
-</div>
-<div class="publish-progress" id="publishProgress" hidden>
-<div class="progress-bar-track"><div class="progress-bar-fill" id="progressFill"></div></div>
-<p class="progress-text" id="progressText"></p>
-</div>
-<div class="publish-done" id="publishDone" hidden></div>
+<section id="namesWaiting" hidden>
+<h3>Names waiting to be written</h3>
+<div class="publish-table-wrap" id="publishTableWrap"></div>
+</section>
 </main>
 <div class="toast" id="toast"></div>
 <script src="{asset_url('js/publish.js')}" defer></script>
@@ -4973,7 +4982,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 
         The people-publish route deliberately preserves whatever keywords the
         file already carried; this route is the opposite -- it makes the file
-        match what LensLedger holds, which is what "Write all tags" offers.
+        match what LensLedger holds, which is what "Write outstanding tags" offers.
         """
         asset = data["asset"]
         path = data["path"]
@@ -4993,18 +5002,24 @@ class SearchHandler(BaseHTTPRequestHandler):
         description = data["description"]
         subject = data["subject"]
         rating = int(data.get("rating") or 0)
+        # A caption or title something else put in the photo is not LensLedger's
+        # to remove. Text found in the picture never replaces one; a subject
+        # typed here does replace a title, because it was chosen.
+        relative_path = asset["relative_path"]
+        write_description = not self._holds_other_text(
+            con, path, relative_path, before, "description", description)
+        write_subject = bool(subject) or not self._holds_other_text(
+            con, path, relative_path, before, "subject", "")
         after = {
             "XMP-dc:Subject": keywords,
             "IPTC:Keywords": keywords,
             "XMP-microsoft:LastKeywordXMP": keywords,
             "XMP-iptcExt:PersonInImage": people,
-            "IFD0:ImageDescription": description,
-            "XMP-dc:Description": description,
-            "IPTC:Caption-Abstract": description,
-            "XMP-dc:Title": subject,
-            "IPTC:ObjectName": subject,
-            "XMP-photoshop:Headline": subject,
         }
+        if write_description:
+            after.update(dict.fromkeys(self.EMBEDDED_CATEGORY_FIELDS["description"], description))
+        if write_subject:
+            after.update(dict.fromkeys(self.EMBEDDED_CATEGORY_FIELDS["subject"], subject))
         if rating:
             after["XMP-xmp:Rating"] = rating
 
@@ -5049,10 +5064,12 @@ class SearchHandler(BaseHTTPRequestHandler):
         list_fields += [(field, people) for field in self.EMBEDDED_CATEGORY_FIELDS["people"]]
         for field, values in list_fields:
             arguments.extend([f"-{field}={value}" for value in values] or [f"-{field}="])
-        for field in self.EMBEDDED_CATEGORY_FIELDS["description"]:
-            arguments.append(f"-{field}={description}")
-        for field in self.EMBEDDED_CATEGORY_FIELDS["subject"]:
-            arguments.append(f"-{field}={subject}")
+        if write_description:
+            for field in self.EMBEDDED_CATEGORY_FIELDS["description"]:
+                arguments.append(f"-{field}={description}")
+        if write_subject:
+            for field in self.EMBEDDED_CATEGORY_FIELDS["subject"]:
+                arguments.append(f"-{field}={subject}")
         # An unrated photo passes no rating argument: a rating another program
         # wrote into the file is left as it is, never cleared or set to 0.
         if rating:
@@ -5069,7 +5086,9 @@ class SearchHandler(BaseHTTPRequestHandler):
             con.commit()
             raise
 
-        written = self._verify_embedded_categories(path, keywords, people, description, subject, rating)
+        written = self._verify_embedded_categories(
+            path, keywords, people, description if write_description else "",
+            subject if write_subject else "", rating)
         if rating and "rating" in written["written"]:
             record_file_rating(con, asset["relative_path"], rating)
 
@@ -5092,6 +5111,7 @@ class SearchHandler(BaseHTTPRequestHandler):
             "backup": backup,
             "written": written["written"],
             "not_written": written["not_written"],
+            "verified": written["read_back"] and not written["not_written"],
         }
 
     def _verify_embedded_categories(self, path: Path, keywords, people, description, subject,
@@ -5108,7 +5128,7 @@ class SearchHandler(BaseHTTPRequestHandler):
         try:
             actual = _exiftool_values(path)
         except Exception as exc:
-            return {"written": [], "not_written": [
+            return {"read_back": False, "written": [], "not_written": [
                 {"category": name, "reason": f"could not be read back — {exc}"}
                 for name, value in offered.items() if value
             ]}
@@ -5136,7 +5156,42 @@ class SearchHandler(BaseHTTPRequestHandler):
                     "category": name,
                     "reason": "this file format does not carry that field",
                 })
-        return {"written": written, "not_written": not_written}
+        return {"read_back": True, "written": written, "not_written": not_written}
+
+    # IPTC fields are cut off at a fixed length by some software, so a long
+    # value LensLedger wrote can come back shorter than it went in.
+    _IPTC_LENGTH_LIMITS = {"IPTC:ObjectName": 64, "IPTC:Caption-Abstract": 2000}
+
+    def _holds_other_text(self, con, path: Path, relative_path: str, before: dict,
+                          category: str, current: str) -> bool:
+        """True when the photo's caption or title (`category`) is one LensLedger
+        neither holds now nor ever wrote into it."""
+        fields = self.EMBEDDED_CATEGORY_FIELDS[category]
+
+        def comparable(text: str) -> str:
+            return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+        ours = {comparable(current)}
+        for row in con.execute(
+                "SELECT after_json FROM metadata_publications WHERE relative_path=?", (relative_path,)):
+            recorded = json.loads(row["after_json"] or "{}")
+            for field in fields:
+                ours.update(comparable(value) for value in self._metadata_values(recorded.get(field)))
+        ours.discard("")
+
+        for field in fields:
+            for value in map(comparable, self._metadata_values(before.get(field))):
+                limit = self._IPTC_LENGTH_LIMITS.get(field)
+                cut_short = (limit is not None and len(value.encode("utf-8")) >= limit - 3
+                             and any(text.startswith(value) for text in ours))
+                if value in ours or cut_short:
+                    continue
+                # The values above are read as Western European text, which
+                # garbles the accented IPTC text LensLedger writes as UTF-8.
+                if field.startswith("IPTC:") and comparable(_iptc_utf8_value(path, field)) in ours:
+                    continue
+                return True
+        return False
 
     @staticmethod
     def _restore_people_batch(published):
@@ -5370,22 +5425,28 @@ class SearchHandler(BaseHTTPRequestHandler):
         SearchHandler.classify_cancel.set()
         self.send_json({"ok": True})
 
-    def _gather_write_tags_data(self, con, asset_id: int) -> dict:
-        """Gather all tag data for writing to a photo's metadata."""
+    def _gather_write_tags_data(self, con, asset_id: int, read_file: bool = True) -> dict:
+        """Gather all tag data for writing to a photo's metadata.
+
+        read_file False answers from the database alone, for a file already
+        known to be the one last written.
+        """
         asset = self.get_active_asset(con, asset_id)
-        path = (self.library_root / Path(asset["relative_path"])).resolve()
-        path.relative_to(self.library_root)
+        path = self.library_root / Path(asset["relative_path"])
+        if read_file:
+            path = path.resolve()
+            path.relative_to(self.library_root)
         # The embedded write makes the file match what is gathered here, so
         # keywords another program put in the file must be read in first --
         # otherwise a file type LensLedger has only just learned to read
         # would lose them.
-        if (asset["tags_scanned"] < EMBEDDED_TAGS_VERSION
+        if (read_file and asset["tags_scanned"] < EMBEDDED_TAGS_VERSION
                 and path.suffix.lower() in EMBEDDED_TAG_EXTENSIONS and path.is_file()
                 and not is_cloud_placeholder(path.stat(), path)):
             refresh_embedded_tags(con, asset_id, path)
         # A rating changed in another program since the last scan must not be
         # overwritten by the stale one held here, so settle the two first.
-        if (path.suffix.lower() in EMBEDDED_TAG_EXTENSIONS and path.is_file()
+        if (read_file and path.suffix.lower() in EMBEDDED_TAG_EXTENSIONS and path.is_file()
                 and not is_cloud_placeholder(path.stat(), path)):
             file_rating = extract_embedded_rating(path)
             if file_rating is not None:
@@ -5586,7 +5647,7 @@ class SearchHandler(BaseHTTPRequestHandler):
             else:
                 raise ValueError("Tag writing is not running")
         if state == "ready":
-            console_log("Write all tags: not confirmed — nothing was written")
+            console_log("Write outstanding tags: not confirmed — nothing was written")
             return self.send_json({"ok": True, "state": "idle"})
         self.send_json({"ok": True, "state": "cancelling"}, 202)
 
@@ -5626,7 +5687,8 @@ class SearchHandler(BaseHTTPRequestHandler):
 
     def _write_tags_plan_key(self, scope: str, write_mode: str, settings: dict) -> tuple:
         """What a check was made for. A run only uses a check that still matches."""
-        return (str(self.db_path), scope, write_mode, json.dumps(settings, sort_keys=True))
+        return (str(self.db_path), scope, write_mode, json.dumps(settings, sort_keys=True),
+                keep_write_copies())
 
     def _write_tags_candidates(self, scope: str) -> list[int]:
         with self.db() as con:
@@ -5646,24 +5708,54 @@ class SearchHandler(BaseHTTPRequestHandler):
             return [r[0] for r in con.execute(
                 """SELECT a.id FROM assets a
                    WHERE a.in_review_bin = 0 AND a.media_type = 'image'
-                   AND (EXISTS (SELECT 1 FROM asset_tags at WHERE at.asset_id = a.id AND at.source IN ('semantic_auto','folder_rule','embedded_xmp','embedded_people'))
+                   AND (EXISTS (SELECT 1 FROM asset_tags at WHERE at.asset_id = a.id AND at.source IN ('semantic_auto','folder_rule','asset_rule','subject','embedded_xmp','embedded_people'))
                         OR EXISTS (SELECT 1 FROM asset_people ap WHERE ap.asset_id = a.id AND ap.state = 'confirmed')
                         OR EXISTS (SELECT 1 FROM text_data td WHERE td.asset_id = a.id AND td.ocr_text <> '')
                         OR EXISTS (SELECT 1 FROM asset_ratings r WHERE r.relative_path = a.relative_path AND r.rating > 0))"""
             ).fetchall()]
 
-    def _plan_tag_write(self, con, asset_id: int, write_mode: str, settings: dict) -> dict:
+    @staticmethod
+    def _may_be_current(asset, path: Path) -> bool:
+        """False when the photo certainly needs writing: never written, changed
+        on disk since, or holding tags that have yet to be read from it."""
+        if (asset["tags_scanned"] < EMBEDDED_TAGS_VERSION
+                and path.suffix.lower() in EMBEDDED_TAG_EXTENSIONS):
+            return False
+        try:
+            record = json.loads(asset["tags_written"] or "{}")
+            if not record:
+                return False
+            stat = path.stat()
+        except (ValueError, OSError):
+            return False
+        return record.get("size") == stat.st_size and record.get("mtime_ns") == stat.st_mtime_ns
+
+    def _plan_tag_write(self, con, asset_id: int, write_mode: str, settings: dict,
+                        read_files: bool = True) -> dict:
         """What writing this photo's tags would do. "action" is "skip" (Settings
-        give it nowhere to go), "current" (nothing to change) or "write"."""
-        data = self._gather_write_tags_data(con, asset_id)
-        path = data["path"]
+        give it nowhere to go), "current" (nothing to change) or "write".
+
+        read_files False is the check before a run: it opens no photo, so a
+        library of tens of thousands is answered from the database.
+        """
+        asset = self.get_active_asset(con, asset_id)
+        path = self.library_root / Path(asset["relative_path"])
         embed, sidecar = write_plan(path.suffix, write_mode, settings)
         mode = _plan_mode(embed, sidecar)
-        plan = {"data": data, "embed": embed, "sidecar": sidecar}
+        plan = {"asset": asset, "path": path, "embed": embed, "sidecar": sidecar}
+        data = None
+        if read_files:
+            data = self._gather_write_tags_data(con, asset_id)
+            path = data["path"]
+            plan.update(data=data, path=path)
         if not mode:
             return {**plan, "action": "skip", "reason": (
                 f"{path.suffix or 'this file type'} files are set to get neither "
                 "embedded tags nor a sidecar file in Settings")}
+        if data is None:
+            if not self._may_be_current(asset, path):
+                return {**plan, "action": "write", "embedded_current": False}
+            data = self._gather_write_tags_data(con, asset_id, read_file=False)
         fingerprint = self._write_tags_fingerprint(data, mode)
         if self._tags_already_written(data["asset"], fingerprint, path):
             return {**plan, "action": "current"}
@@ -5676,6 +5768,16 @@ class SearchHandler(BaseHTTPRequestHandler):
             for earlier in ("embedded", "both"))
         return {**plan, "action": "write", "fingerprint": fingerprint,
                 "embedded_current": embedded_current}
+
+    @staticmethod
+    def _mark_names_published(con, asset_ids) -> None:
+        """Record that these photos' confirmed names are in their files."""
+        now = utc_now()
+        con.executemany(
+            """UPDATE asset_people SET published_at=?
+               WHERE asset_id=? AND state='confirmed' AND published_at IS NULL""",
+            [(now, int(asset_id)) for asset_id in asset_ids],
+        )
 
     def _start_write_tags_check(self, body):
         scope = str(body.get("scope", "all"))
@@ -5691,7 +5793,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                 "total": 0, "done": 0, "written": 0,
                 "failed": [], "fell_back": [], "incomplete": [],
             }
-            console_log("Write all tags: finished — nothing to write, no photos carry tags yet")
+            console_log("Write outstanding tags: finished — nothing to write, no photos carry tags yet")
             return self.send_json({"ok": True, "total": 0})
 
         action = Action("Check which photos need tags written", f"{total:,} tagged photos")
@@ -5714,32 +5816,47 @@ class SearchHandler(BaseHTTPRequestHandler):
             needed: list[int] = []
             copied: list[str] = []
             skipped: list[dict] = []
+            settled: list[int] = []
             up_to_date = 0
-            for index, asset_id in enumerate(asset_ids, 1):
-                if SearchHandler.write_tags_cancel.is_set():
-                    action.cancelled(f"{index - 1:,} of {total:,} photos checked, nothing written")
-                    report("cancelled", "Stopped checking. Nothing was written.",
-                           index - 1, up_to_date, skipped)
-                    return
-                try:
-                    with self.db() as con:
-                        plan = self._plan_tag_write(con, int(asset_id), write_mode, settings)
-                except Exception:
-                    # The run meets the same problem and reports it by name.
-                    needed.append(asset_id)
-                else:
-                    if plan["action"] == "skip":
-                        skipped.append({"path": plan["data"]["asset"]["relative_path"],
-                                        "error": plan["reason"]})
-                    elif plan["action"] == "current":
-                        up_to_date += 1
-                    else:
+            # One connection for the whole check: opening the library once per
+            # photo costs far more than the questions asked of it.
+            with self.db() as con:
+                unwritten_names = {row[0] for row in con.execute(
+                    """SELECT DISTINCT asset_id FROM asset_people
+                       WHERE state='confirmed' AND published_at IS NULL""")}
+                for index, asset_id in enumerate(asset_ids, 1):
+                    if SearchHandler.write_tags_cancel.is_set():
+                        action.cancelled(f"{index - 1:,} of {total:,} photos checked, nothing written")
+                        report("cancelled", "Stopped checking. Nothing was written.",
+                               index - 1, up_to_date, skipped)
+                        return
+                    try:
+                        plan = self._plan_tag_write(con, int(asset_id), write_mode, settings, False)
+                    except Exception:
+                        # The run meets the same problem and reports it by name.
                         needed.append(asset_id)
-                        if plan["embed"] and not plan["embedded_current"]:
-                            copied.append(str(plan["data"]["path"]))
-                action.progress(f"{index:,} of {total:,} photos checked")
-                report("running", f"Checking which photos need writing… {index:,} of {total:,}",
-                       index, up_to_date, skipped)
+                    else:
+                        if plan["action"] == "skip":
+                            skipped.append({"path": plan["asset"]["relative_path"],
+                                            "error": plan["reason"]})
+                        elif plan["action"] == "current":
+                            up_to_date += 1
+                            if asset_id in unwritten_names:
+                                settled.append(asset_id)
+                        else:
+                            needed.append(asset_id)
+                            if plan["embed"] and not plan["embedded_current"]:
+                                copied.append(str(plan["path"]))
+                    action.progress(f"{index:,} of {total:,} photos checked")
+                    if index % 250 == 0 or index == total:
+                        report("running", f"Checking which photos need writing… {index:,} of {total:,}",
+                               index, up_to_date, skipped)
+                self._mark_names_published(con, settled)
+
+            # Newly named people go first, so stopping a long run early still
+            # leaves those written.
+            needed.sort(key=lambda asset_id: asset_id not in unwritten_names)
+            new_names = sum(asset_id in unwritten_names for asset_id in needed)
 
             current = (f"{up_to_date:,} photo{'s' if up_to_date != 1 else ''} "
                        "already had these tags")
@@ -5749,21 +5866,26 @@ class SearchHandler(BaseHTTPRequestHandler):
                        needs_writing=0)
                 return
             # Every photo about to be rewritten is copied first, whether or not
-            # it has been written before.
-            required = metadata_backups.estimate_required_bytes(copied) if copied else 0
+            # it has been written before. Unless the copies are kept, only one
+            # exists at a time.
+            keep = keep_write_copies()
+            estimate = (metadata_backups.estimate_required_bytes if keep
+                        else metadata_backups.largest_file_bytes)
+            required = estimate(copied) if copied else 0
             space = (metadata_backups.space_check(metadata_backup_root(), required) if copied
                      else {"ok": True, "free_bytes": 0, "shortfall_bytes": 0})
             with SearchHandler.write_tags_lock:
                 SearchHandler.write_tags_plan = {
                     "key": key, "ids": needed, "up_to_date": up_to_date, "skipped": skipped,
-                    "copies": len(copied), "required_bytes": required,
+                    "copies": len(copied), "required_bytes": required, "keep": keep,
                 }
             message = (f"{len(needed):,} of {total:,} photos need writing. "
                        "Nothing has been written yet.")
             if not space["ok"]:
-                message = self._write_tags_space_message(len(needed), required, space)
+                message = self._write_tags_space_message(len(needed), required, space, keep)
             report("ready", message, total, up_to_date, skipped,
                    needs_writing=len(needed), space_ok=bool(space["ok"]),
+                   keep_copies=keep, new_names=new_names,
                    required_human=metadata_backups.human_bytes(required) if copied else "",
                    free_human=metadata_backups.human_bytes(space["free_bytes"]) if copied else "")
 
@@ -5771,10 +5893,11 @@ class SearchHandler(BaseHTTPRequestHandler):
         self.send_json({"ok": True, "state": "running", "total": total}, 202)
 
     @staticmethod
-    def _write_tags_space_message(count: int, required: int, space: dict) -> str:
+    def _write_tags_space_message(count: int, required: int, space: dict, keep: bool) -> str:
+        purpose = "for safety copies" if keep else "for one safety copy at a time"
         return (
             f"Not enough disk space. Writing tags to {count:,} photos needs about "
-            f"{metadata_backups.human_bytes(required)} for safety copies, and there is "
+            f"{metadata_backups.human_bytes(required)} {purpose}, and there is "
             f"{metadata_backups.human_bytes(space['free_bytes'])} free — "
             f"{metadata_backups.human_bytes(space['shortfall_bytes'])} short. "
             "Clear old safety copies on the Scan your photos page, free up space, "
@@ -5807,26 +5930,27 @@ class SearchHandler(BaseHTTPRequestHandler):
         checked = SearchHandler.write_tags_plan
         if not checked or checked["key"] != self._write_tags_plan_key(scope, write_mode, settings):
             raise ValueError("The list of photos to write is out of date. "
-                             "Click \"Write all tags\" to check the photos again.")
+                             "Click \"Write outstanding tags\" to check the photos again.")
         asset_ids = list(checked["ids"])
         total = len(asset_ids)
 
-        # Embedded writes copy each photo before touching it, so a library-wide
-        # run needs room for a second copy of everything it will write. Checking
+        # Embedded writes copy each photo before touching it. Checking for room
         # once here beats discovering it photo by photo with a full disk.
+        keep = checked["keep"]
         if checked["copies"]:
             required = checked["required_bytes"]
             space = metadata_backups.space_check(metadata_backup_root(), required)
             if not space["ok"]:
-                raise ValueError(self._write_tags_space_message(total, required, space))
+                raise ValueError(self._write_tags_space_message(total, required, space, keep))
             console_log(
-                f"Write all tags: safety copies will need about "
-                f"{metadata_backups.human_bytes(required)}; "
+                f"Write outstanding tags: safety copies will need about "
+                f"{metadata_backups.human_bytes(required)}"
+                f"{'' if keep else ' at a time'}; "
                 f"{metadata_backups.human_bytes(space['free_bytes'])} free."
             )
 
         action = Action(
-            "Write all tags",
+            "Write outstanding tags",
             f"{total:,} photos, " + (f"write mode: {write_mode}" if write_mode
                                      else describe_write_settings(settings)),
         )
@@ -5857,6 +5981,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                     cancelled = True
                     break
                 relative = f"photo {asset_id}"
+                spare_copy = None
                 try:
                     with self.db() as con:
                         plan = self._plan_tag_write(con, int(asset_id), write_mode, settings)
@@ -5870,6 +5995,8 @@ class SearchHandler(BaseHTTPRequestHandler):
                             raise _AlreadyWritten
                         if plan["action"] == "current":
                             up_to_date += 1
+                            self._mark_names_published(con, [asset_id])
+                            con.commit()
                             raise _AlreadyWritten
                         fingerprint = plan["fingerprint"]
                         embedded_current = plan["embedded_current"]
@@ -5899,6 +6026,8 @@ class SearchHandler(BaseHTTPRequestHandler):
                         elif embed:
                             try:
                                 outcome = self._write_embedded_metadata(con, int(asset_id), data)
+                                if not keep and outcome["verified"]:
+                                    spare_copy = outcome["backup"]
                                 if not sidecar and retire_sidecar(path, relative):
                                     sidecars_removed += 1
                             except EmbeddingRefused as refused:
@@ -5936,6 +6065,11 @@ class SearchHandler(BaseHTTPRequestHandler):
                                          "mtime_ns": stat.st_mtime_ns, "at": utc_now()}),
                              int(asset_id)),
                         )
+                        self._mark_names_published(con, [asset_id])
+                    # Only once the write is recorded: until then the copy is
+                    # what an interrupted write is put back from.
+                    if spare_copy:
+                        metadata_backups.discard(metadata_backup_root(), spare_copy)
                     if embedded_current:
                         up_to_date += 1
                     else:

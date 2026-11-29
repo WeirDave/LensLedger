@@ -571,7 +571,7 @@ class TestWriteTagsEndpoint(unittest.TestCase):
         self.assertIn("sunset", content)
 
     def _seed_every_category(self):
-        """Give the photo one of each thing "Write all tags" promises to write."""
+        """Give the photo one of each thing "Write outstanding tags" promises to write."""
         con = sqlite3.connect(self.database)
         tag_id = int(con.execute("INSERT INTO tags(name) VALUES ('sunset')").lastrowid)
         con.execute(
@@ -649,7 +649,7 @@ class TestWriteTagsEndpoint(unittest.TestCase):
 
     def test_write_all_tags_keeps_what_other_software_put_in_the_file(self):
         """Tags LensLedger did not write -- IPTC-only keywords, and people it
-        has not been told about yet -- survive "Write all tags"."""
+        has not been told about yet -- survive "Write outstanding tags"."""
         self._exiftool_or_skip()
         self.photo_search._run_exiftool([
             "-overwrite_original", "-charset", "iptc=UTF8",
@@ -1155,7 +1155,7 @@ class TestWriteTagsEndpoint(unittest.TestCase):
             return 1
 
         with patch.object(self.photo_search, "connect", limited_connect), \
-             patch.object(self.photo_search.metadata_backups, "estimate_required_bytes", estimate), \
+             patch.object(self.photo_search.metadata_backups, "largest_file_bytes", estimate), \
              patch.object(self.photo_search.metadata_backups, "space_check",
                           return_value={"ok": False, "free_bytes": 0, "shortfall_bytes": 1}):
             checked = self._check_write_tags("embedded")
@@ -1251,7 +1251,7 @@ class TestWriteTagsEndpoint(unittest.TestCase):
             estimated.extend(Path(item).name for item in paths)
             return 1
 
-        with patch.object(self.photo_search.metadata_backups, "estimate_required_bytes", estimate):
+        with patch.object(self.photo_search.metadata_backups, "largest_file_bytes", estimate):
             self._check_write_tags("embedded")
 
         self.assertEqual(estimated, [self.photo.name])
@@ -1309,6 +1309,202 @@ class TestWriteTagsEndpoint(unittest.TestCase):
             (tag_id,))
         con.commit()
         con.close()
+
+    TEXT_FIELDS = ("XMP-dc:Description", "IPTC:Caption-Abstract", "XMP-dc:Title",
+                   "IPTC:ObjectName", "XMP-photoshop:Headline")
+
+    def _caption_and_title_in_the_file(self):
+        self._exiftool_or_skip()
+        self.photo_search._run_exiftool([
+            "-overwrite_original", "-charset", "iptc=UTF8",
+            "-EXIF:ImageDescription=Camera caption", "-XMP-dc:Description=Camera caption",
+            "-IPTC:Caption-Abstract=Camera caption", "-XMP-dc:Title=Camera title",
+            "-IPTC:ObjectName=Camera title", "-XMP-photoshop:Headline=Camera title",
+            str(self.photo)])
+        from photo_index import scan_library
+        scan_library(self.library, self.database, quiet=True)
+
+    def _file_text(self):
+        values = self.photo_search._exiftool_values(self.photo)
+        return {field: values.get(field) for field in ("IFD0:ImageDescription", *self.TEXT_FIELDS)}
+
+    def _sql(self, statement, *values):
+        con = sqlite3.connect(self.database)
+        rows = con.execute(statement, values).fetchall()
+        con.commit()
+        con.close()
+        return rows
+
+    def _add_tag(self, name="harbour", source="semantic_auto"):
+        con = sqlite3.connect(self.database)
+        tag_id = int(con.execute("INSERT INTO tags(name) VALUES (?)", (name,)).lastrowid)
+        con.execute("INSERT INTO asset_tags(asset_id,tag_id,source,confidence) VALUES (?,?,?,0.5)",
+                    (self.asset_id, tag_id, source))
+        con.commit()
+        con.close()
+
+    def _set_text(self, ocr_text):
+        self._sql("INSERT INTO text_data(asset_id,ocr_text,ocr_scanned) VALUES (?,?,1) "
+                  "ON CONFLICT(asset_id) DO UPDATE SET ocr_text=excluded.ocr_text",
+                  self.asset_id, ocr_text)
+
+    def _set_subject(self, subject):
+        self._sql("INSERT INTO asset_annotations(relative_path,subject,tags) VALUES (?,?,'') "
+                  "ON CONFLICT(relative_path) DO UPDATE SET subject=excluded.subject",
+                  self.photo.name, subject)
+
+    def _copies(self):
+        return list(self.photo_search.metadata_backup_root().rglob("*.before-write-tags-*"))
+
+    def test_a_caption_and_title_already_in_the_photo_are_not_erased(self):
+        self._caption_and_title_in_the_file()
+        self._add_tag()
+        before = self._file_text()
+
+        job = self._run_write_all_tags("embedded")
+
+        self.assertEqual((job["written"], job["incomplete"]), (1, []))
+        self.assertEqual(self._file_text(), before)
+
+    def test_text_found_in_a_picture_does_not_replace_a_caption_it_already_has(self):
+        self._caption_and_title_in_the_file()
+        self._add_tag()
+        self._set_text("EXIT ONLY")
+
+        self._run_write_all_tags("embedded")
+
+        self.assertEqual(self._file_text()["XMP-dc:Description"], "Camera caption")
+
+    def test_a_subject_typed_here_replaces_the_title(self):
+        self._caption_and_title_in_the_file()
+        self._set_subject("Station steps")
+
+        self._run_write_all_tags("embedded")
+
+        found = self._file_text()
+        self.assertEqual(found["XMP-dc:Title"], "Station steps")
+        self.assertEqual(found["XMP-dc:Description"], "Camera caption")
+
+    def test_text_lensledger_wrote_is_updated_and_cleared_when_it_changes_here(self):
+        """Long and multi-line values are still recognised as LensLedger's own."""
+        self._exiftool_or_skip()
+        subject = "A very long subject about the harbour wall at dusk " * 2
+        self._set_subject(subject.strip())
+        self._set_text("PLATFORM 4\nDEPARTURES — Zürich")
+        self._add_tag()
+        self._run_write_all_tags("embedded")
+        self.assertIn("PLATFORM 4", self._file_text()["XMP-dc:Description"])
+
+        self._set_text("PLATFORM 5")
+        self._set_subject("")
+        self._run_write_all_tags("embedded")
+        found = self._file_text()
+        self.assertEqual(found["XMP-dc:Description"], "PLATFORM 5")
+        self.assertEqual([found["XMP-dc:Title"], found["IPTC:ObjectName"]], [None, None])
+
+        self._set_text("")
+        self._run_write_all_tags("embedded")
+        self.assertIsNone(self._file_text()["XMP-dc:Description"])
+
+    def test_writing_removes_each_safety_copy_once_the_photo_checks_out(self):
+        self._exiftool_or_skip()
+        self._seed_every_category()
+
+        job = self._run_write_all_tags("embedded")
+
+        self.assertEqual((job["written"], job["failed"], job["incomplete"]), (1, [], []))
+        self.assertEqual(self._copies(), [])
+        self.assertEqual(list(self.photo_search.metadata_backup_root().rglob("*")), [],
+                         "the folders made for the copy go with it")
+        detail = self.json_response(self._get(f"/api/asset?id={self.asset_id}"))
+        self.assertFalse(detail["can_restore_publish"])
+        self.assertEqual(self._sql("SELECT COUNT(*) FROM metadata_publications "
+                                   "WHERE completed_at IS NOT NULL"), [(1,)],
+                         "the record of the previous values stays")
+
+    def test_safety_copies_are_kept_when_settings_say_so(self):
+        self._exiftool_or_skip()
+        self._seed_every_category()
+        self._keep_copies()
+
+        self._run_write_all_tags("embedded")
+
+        self.assertEqual(len(self._copies()), 1)
+
+    def test_a_safety_copy_is_kept_when_the_tags_cannot_be_confirmed(self):
+        self._exiftool_or_skip()
+        self._seed_every_category()
+        unconfirmed = {"read_back": True, "written": [],
+                       "not_written": [{"category": "keywords", "reason": "not carried"}]}
+        with patch.object(self.photo_search.SearchHandler, "_verify_embedded_categories",
+                          return_value=unconfirmed):
+            self._run_write_all_tags("embedded")
+
+        self.assertEqual(len(self._copies()), 1)
+
+    def test_a_check_made_before_the_copy_setting_changed_cannot_be_used(self):
+        self._seed_every_category()
+        self._check_write_tags("sidecar")
+        self._keep_copies()
+
+        self.assertIn("check the photos again", self._batch_refusal("sidecar"))
+
+    def test_the_check_opens_no_photo(self):
+        self._seed_every_category()
+        self._run_write_all_tags("sidecar")
+        self._add_tag()
+        self._add_tagged_photo()
+        opened = []
+        with patch.object(self.photo_search, "extract_embedded_rating",
+                          side_effect=opened.append), \
+             patch.object(self.photo_search, "refresh_embedded_tags",
+                          side_effect=lambda *args: opened.append(args)):
+            job = self._check_write_tags("sidecar")
+
+        self.assertEqual((job["needs_writing"], job["up_to_date"]), (2, 0))
+        self.assertEqual(opened, [])
+
+    def test_newly_named_photos_are_written_first_and_stop_waiting(self):
+        self._add_tagged_photo()
+        self._seed_every_category()
+        named_last = self._sql("SELECT id FROM assets ORDER BY id")
+        self.assertEqual(len(named_last), 2)
+        self._sql("UPDATE asset_people SET published_at=NULL")
+
+        checked = self._check_write_tags("sidecar")
+
+        self.assertEqual(checked["new_names"], 1)
+        self.assertEqual(self.photo_search.SearchHandler.write_tags_plan["ids"][0], self.asset_id)
+        self.json_response(self.post("/api/write-tags/batch",
+                                     {"scope": "all", "write_mode": "sidecar"}))
+        self._wait_for_tag_job()
+        self.assertEqual(self._sql("SELECT COUNT(*) FROM asset_people WHERE published_at IS NULL"),
+                         [(0,)])
+
+    def test_a_name_already_in_an_up_to_date_photo_stops_waiting(self):
+        self._seed_every_category()
+        self._run_write_all_tags("sidecar")
+        self._sql("UPDATE asset_people SET published_at=NULL")
+
+        job = self._check_write_tags("sidecar")
+
+        self.assertEqual(job["up_to_date"], 1)
+        self.assertEqual(self._sql("SELECT COUNT(*) FROM asset_people WHERE published_at IS NULL"),
+                         [(0,)])
+
+    def test_a_photo_with_only_a_typed_tag_is_written(self):
+        self._sql("DELETE FROM asset_tags WHERE asset_id=?", self.asset_id)
+        self._add_tag("typed by hand", "asset_rule")
+
+        self.assertEqual(self._run_write_all_tags("sidecar")["written"], 1)
+
+    def _get(self, path):
+        import urllib.request
+        return urllib.request.urlopen(self.base_url + path, timeout=30)
+
+    def _keep_copies(self):
+        from settings_config import save_settings
+        save_settings({"publish": {"keep_write_copies": True}})
 
     def test_write_all_tags_skips_photos_already_written_and_rewrites_changed_ones(self):
         """A second run carries on where the first stopped instead of starting over."""
@@ -1710,7 +1906,7 @@ class TestWriteTagsEndpoint(unittest.TestCase):
 
         interrupted = self.photo_search.interrupted_publications(self.database)
         self.assertEqual(len(interrupted), 1,
-                         "only the genuinely unfinished Write all tags record should remain")
+                         "only the genuinely unfinished Write outstanding tags record should remain")
 
     def test_a_failed_write_leaves_nothing_recorded(self):
         """A rolled-back write must not linger as an interrupted one."""

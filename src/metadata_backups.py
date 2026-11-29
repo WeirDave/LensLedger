@@ -186,6 +186,21 @@ def clear_all(backup_root: Path) -> dict[str, object]:
     return prune(backup_root, keep_days=None, max_bytes=0)
 
 
+def discard(backup_root: Path, copy: Path) -> None:
+    """Delete one safety copy, and any folders under the root it leaves empty."""
+    root = backup_root.resolve()
+    target = copy.resolve()
+    target.relative_to(root)
+    try:
+        target.unlink(missing_ok=True)
+        for folder in target.parents:
+            if folder == root:
+                break
+            folder.rmdir()
+    except OSError:
+        pass
+
+
 def _remove_empty_directories(root: Path) -> None:
     if not root.is_dir():
         return
@@ -227,10 +242,17 @@ def human_bytes(value: int | float) -> str:
 
 def estimate_required_bytes(paths) -> int:
     """Total size of the photos about to be written, which is what gets copied."""
-    total = 0
+    return sum(_sizes(paths))
+
+
+def largest_file_bytes(paths) -> int:
+    """The room a run needs when each copy is removed before the next is made."""
+    return max(_sizes(paths), default=0)
+
+
+def _sizes(paths):
     for path in paths:
         try:
-            total += os.path.getsize(path)
+            yield os.path.getsize(path)
         except OSError:
             continue
-    return total
