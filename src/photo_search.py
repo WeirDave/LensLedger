@@ -4786,17 +4786,23 @@ class SearchHandler(BaseHTTPRequestHandler):
             with self.db() as con:
                 asset = self.get_active_asset(con, asset_id)
                 source_path = self.library_root / Path(asset["relative_path"])
-                embedded_keywords, embedded_people = extract_embedded_tags(source_path)
-                stored = {"embedded_xmp": set(), "embedded_people": set()}
-                for row in con.execute(
-                    """SELECT t.name,at.source FROM asset_tags at JOIN tags t ON t.id=at.tag_id
-                       WHERE at.asset_id=? AND at.source IN ('embedded_xmp','embedded_people')""", (asset_id,)
-                ):
-                    stored[row["source"]].add(row["name"].casefold())
-                if (stored["embedded_xmp"] != {value.casefold() for value in embedded_keywords}
-                        or stored["embedded_people"] != {value.casefold() for value in embedded_people}):
-                    store_embedded_tags(con, asset_id, embedded_keywords, embedded_people)
-                    rebuild_search_row(con, asset_id)
+                try:
+                    embedded = extract_embedded_tags(source_path)
+                except OSError:
+                    # Held by another program, or gone: what is recorded stays.
+                    embedded = None
+                if embedded is not None:
+                    embedded_keywords, embedded_people = embedded
+                    stored = {"embedded_xmp": set(), "embedded_people": set()}
+                    for row in con.execute(
+                        """SELECT t.name,at.source FROM asset_tags at JOIN tags t ON t.id=at.tag_id
+                           WHERE at.asset_id=? AND at.source IN ('embedded_xmp','embedded_people')""", (asset_id,)
+                    ):
+                        stored[row["source"]].add(row["name"].casefold())
+                    if (stored["embedded_xmp"] != {value.casefold() for value in embedded_keywords}
+                            or stored["embedded_people"] != {value.casefold() for value in embedded_people}):
+                        store_embedded_tags(con, asset_id, embedded_keywords, embedded_people)
+                        rebuild_search_row(con, asset_id)
                 annotation = con.execute(
                     "SELECT subject FROM asset_annotations WHERE relative_path=?", (asset["relative_path"],)
                 ).fetchone()
@@ -5342,7 +5348,12 @@ class SearchHandler(BaseHTTPRequestHandler):
             "UPDATE assets SET size_bytes=?,mtime_ns=?,content_hash=?,metadata_scanned=1,indexed_at=? WHERE id=?",
             (stat.st_size, stat.st_mtime_ns, content_hash(source), utc_now(), int(asset["id"])),
         )
-        store_embedded_tags(con, int(asset["id"]), *extract_embedded_tags(source))
+        try:
+            store_embedded_tags(con, int(asset["id"]), *extract_embedded_tags(source))
+        except OSError:
+            # Restored, but held by something else: left for the next scan or
+            # write to read before anything relies on it.
+            con.execute("UPDATE assets SET tags_scanned=0 WHERE id=?", (int(asset["id"]),))
         # The names the photo was carrying went with the file it had before, so
         # they are waiting to be published again.
         con.execute(
@@ -5481,7 +5492,8 @@ class SearchHandler(BaseHTTPRequestHandler):
                 and not is_cloud_placeholder(path.stat(), path)):
             stat = path.stat()
             file_changed = (stat.st_size, stat.st_mtime_ns) != (asset["size_bytes"], asset["mtime_ns"])
-            if file_changed or asset["tags_scanned"] < EMBEDDED_TAGS_VERSION:
+            if (file_changed or asset["tags_scanned"] < EMBEDDED_TAGS_VERSION
+                    or not asset["content_hash"]):
                 self._read_file_tags(con, asset_id, path)
             else:
                 # A rating changed in another program must not be overwritten
@@ -5552,7 +5564,8 @@ class SearchHandler(BaseHTTPRequestHandler):
             if is_cloud_placeholder(stat, path):
                 return
             if ((stat.st_size, stat.st_mtime_ns) != (asset["size_bytes"], asset["mtime_ns"])
-                    or asset["tags_scanned"] < EMBEDDED_TAGS_VERSION):
+                    or asset["tags_scanned"] < EMBEDDED_TAGS_VERSION
+                    or not asset["content_hash"]):
                 self._read_file_tags(con, int(asset["id"]), path)
         except OSError:
             return
@@ -5800,7 +5813,7 @@ class SearchHandler(BaseHTTPRequestHandler):
     def _may_be_current(asset, path: Path) -> bool:
         """False when the photo certainly needs writing: never written, changed
         on disk since, or holding tags that have yet to be read from it."""
-        if (asset["tags_scanned"] < EMBEDDED_TAGS_VERSION
+        if ((asset["tags_scanned"] < EMBEDDED_TAGS_VERSION or not asset["content_hash"])
                 and path.suffix.lower() in EMBEDDED_TAG_EXTENSIONS):
             return False
         try:

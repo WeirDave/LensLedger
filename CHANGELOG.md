@@ -6,6 +6,12 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.61.2 — 2026-11-29
+
+- A scan that met a photo held open by another program no longer recorded it as having no keywords or people. The photo was left for the next scan, and a changed photo kept what was already known about it.
+- A record saved from a failed read by an earlier version, recognised by its missing file fingerprint, was read again at the next scan and before anything was written to the photo.
+- Opening a photo's page while its file was held no longer cleared the keywords and people on record for it.
+
 ## 1.61.1 — 2026-11-29
 
 - **Trash & restore** returned to the main menu on every page. The **Review Bin** count on **Scan your photos** opened it too.

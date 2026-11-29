@@ -1011,6 +1011,24 @@ def _jpeg_iptc_keywords(data: bytes) -> list[str]:
     return keywords
 
 
+class UnreadableFile(OSError):
+    """A photo that is there but cannot be read now."""
+
+
+def require_readable(path: Path) -> None:
+    """Raise UnreadableFile if another program is holding the file, or it cannot
+    be opened for any other reason. Most readers here answer a failed read with
+    "nothing there", which must not be recorded as what the photo contains."""
+    try:
+        with path.open("rb") as stream:
+            stream.read(1)
+    except OSError as exc:
+        raise UnreadableFile(
+            f"This file could not be read ({exc.strerror or exc}). "
+            "The next scan tries again."
+        ) from exc
+
+
 def extract_embedded_tags(path: Path) -> tuple[list[str], list[str]]:
     """Return (keywords, people) stored inside a photo.
 
@@ -1018,27 +1036,27 @@ def extract_embedded_tags(path: Path) -> tuple[list[str], list[str]]:
     dc:subject, IPTC Keywords and Microsoft's LastKeywordXMP -- and people
     from IPTC PersonInImage. Reading only dc:subject meant a later "Write all
     tags" cleared whatever other software had put in the rest.
+
+    Raises OSError when the file cannot be read: an empty answer means the
+    photo holds no tags, and would be written back as such.
     """
     suffix = path.suffix.lower()
     if suffix not in EMBEDDED_TAG_EXTENSIONS:
         return [], []
-    try:
-        with path.open("rb") as stream:
-            if suffix in {".jpg", ".jpeg"}:
-                # XMP is near the beginning of a JPEG. Some older Microsoft-written
-                # files place it in a nonstandard application segment, so inspect
-                # the complete header region rather than assuming it is always APP1.
-                data = stream.read(1024 * 1024)
-                if not data.startswith(b"\xff\xd8"):
-                    return [], []
-                iptc = _jpeg_iptc_keywords(data)
-            else:
-                # HEIC, PNG, WebP and TIFF keep XMP in a block that can sit anywhere,
-                # and exiftool appends rewritten metadata at the end.
-                data = _read_xmp_packet(stream)
-                iptc = []
-    except OSError:
-        return [], []
+    with path.open("rb") as stream:
+        if suffix in {".jpg", ".jpeg"}:
+            # XMP is near the beginning of a JPEG. Some older Microsoft-written
+            # files place it in a nonstandard application segment, so inspect
+            # the complete header region rather than assuming it is always APP1.
+            data = stream.read(1024 * 1024)
+            if not data.startswith(b"\xff\xd8"):
+                return [], []
+            iptc = _jpeg_iptc_keywords(data)
+        else:
+            # HEIC, PNG, WebP and TIFF keep XMP in a block that can sit anywhere,
+            # and exiftool appends rewritten metadata at the end.
+            data = _read_xmp_packet(stream)
+            iptc = []
     keywords = _unique([*_xmp_items(XMP_SUBJECT_OPEN_RE, XMP_SUBJECT_CLOSE, data), *iptc,
                         *_xmp_items(XMP_LAST_KEYWORD_OPEN_RE, XMP_LAST_KEYWORD_CLOSE, data)])
     return keywords, _unique(_xmp_items(XMP_PERSON_OPEN_RE, XMP_PERSON_CLOSE, data))
@@ -1146,8 +1164,10 @@ def store_embedded_tags(con: sqlite3.Connection, asset_id: int, keywords: list[s
     set_source_tags(con, asset_id, "embedded_people", people)
 
 
-def refresh_embedded_tags(con: sqlite3.Connection, asset_id: int, path: Path) -> None:
-    store_embedded_tags(con, asset_id, *extract_embedded_tags(path))
+def refresh_embedded_tags(con: sqlite3.Connection, asset_id: int, path: Path,
+                          tags: tuple[list[str], list[str]] | None = None) -> None:
+    """Record what the file holds. ``tags`` passes in an earlier read of it."""
+    store_embedded_tags(con, asset_id, *(tags if tags is not None else extract_embedded_tags(path)))
     file_rating = extract_embedded_rating(path)
     if file_rating is not None:
         row = con.execute("SELECT relative_path FROM assets WHERE id=?", (asset_id,)).fetchone()
@@ -1335,6 +1355,12 @@ def _index_file(con: sqlite3.Connection, path: Path, rel: Path, stat: os.stat_re
     rel_text = rel.as_posix()
     folder = rel.parent.as_posix()
     latitude, longitude = (None, None) if placeholder else extract_gps_coordinates(path)
+    embedded = None
+    if not placeholder and path.is_file():
+        # Before anything is saved: a photo that cannot be read keeps the record
+        # it had, or gets none, and the next scan reads it.
+        require_readable(path)
+        embedded = extract_embedded_tags(path)
     # Moved to the trash since the walk listed it: saving it now would take its
     # record back out of the trash. The write lock keeps that from happening
     # between this check and the save.
@@ -1374,7 +1400,7 @@ def _index_file(con: sqlite3.Connection, path: Path, rel: Path, stat: os.stat_re
     )
     asset_id = int(con.execute("SELECT id FROM assets WHERE relative_path = ?", (rel_text,)).fetchone()[0])
     if not placeholder:
-        refresh_embedded_tags(con, asset_id, path)
+        refresh_embedded_tags(con, asset_id, path, embedded)
         store_facets(con, asset_id, path)
     folder_names = [r[0] for r in con.execute("SELECT tag FROM folder_tags WHERE folder = ?", (folder,))]
     if not folder_names:
@@ -1581,8 +1607,22 @@ def scan_library(
                 counts["placeholders"] += 1
             if (old and old["size_bytes"] == stat.st_size and old["mtime_ns"] == stat.st_mtime_ns
                     and (old["metadata_scanned"] or placeholder)
-                    and (old["location_scanned"] or placeholder)):
+                    and (old["location_scanned"] or placeholder)
+                    # Every readable file has a fingerprint. A record without
+                    # one was saved from a failed read and holds nothing true.
+                    and (old["content_hash"] or placeholder)):
                 counts["unchanged"] += 1
+                tags_due = (old["tags_scanned"] < EMBEDDED_TAGS_VERSION
+                            and path.suffix.lower() in EMBEDDED_TAG_EXTENSIONS)
+                if not placeholder and (
+                        tags_due
+                        or old["date_scanned"] < CAPTURE_DATE_VERSION
+                        or old["visual_scanned"] < VISUAL_HASH_VERSION
+                        or old["facets_scanned"] < FACETS_VERSION):
+                    # A catch-up read of a held file would record blanks as done.
+                    require_readable(path)
+                    con.execute("UPDATE assets SET scan_error='' WHERE id=? AND scan_error<>''",
+                                (int(old["id"]),))
                 if not placeholder and old["date_scanned"] < CAPTURE_DATE_VERSION:
                     con.execute(
                         "UPDATE assets SET capture_date=?, date_scanned=? WHERE id=?",
@@ -1601,8 +1641,7 @@ def scan_library(
                     store_facets(con, int(old["id"]), path)
                     if counts["unchanged"] % 500 == 0:
                         con.commit()
-                if (not placeholder and old["tags_scanned"] < EMBEDDED_TAGS_VERSION
-                        and path.suffix.lower() in EMBEDDED_TAG_EXTENSIONS):
+                if not placeholder and tags_due:
                     refresh_embedded_tags(con, int(old["id"]), path)
                     rebuild_search_row(con, int(old["id"]))
                     if counts["unchanged"] % 500 == 0:
@@ -1612,7 +1651,7 @@ def scan_library(
             if old is None and may_have_moved(stat, file_hash):
                 hold(path, rel, stat, placeholder, file_hash)
             else:
-                if old is not None:
+                if old is not None and (placeholder or file_hash):
                     # The file can still be moved before the walk is over, and
                     # is then matched on what it holds now.
                     known[rel_text] = dict(old, content_hash=file_hash,

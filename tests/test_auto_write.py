@@ -105,6 +105,36 @@ class AutoWriteTestCase(unittest.TestCase):
         return patch.object(self.photo_search, "_run_exiftool_write", side_effect=ValueError(message))
 
 
+class PhotosThatCouldNotBeRead(AutoWriteTestCase):
+    def stored_keywords(self):
+        return sorted(row[0] for row in self.sql(
+            "SELECT t.name FROM asset_tags at JOIN tags t ON t.id=at.tag_id WHERE at.source='embedded_xmp'"))
+
+    def test_a_record_saved_from_a_failed_read_is_read_before_the_photo_is_written(self):
+        self.put_in_file("-XMP-dc:Subject=From another program", f"-{PEOPLE}=Orla Brightwater")
+        self.scan()
+        # What an earlier version left behind: current in every way but empty.
+        self.sql("DELETE FROM asset_tags WHERE source IN ('embedded_xmp','embedded_people')")
+        self.sql("UPDATE assets SET content_hash=''")
+
+        self.send("/api/tag/add", id=self.asset_id, tag="harbour")
+        self.write_queued()
+
+        self.assertIn("From another program", self.in_file(KEYWORDS))
+        self.assertIn("harbour", self.in_file(KEYWORDS))
+        self.assertEqual(self.in_file(PEOPLE), ["Orla Brightwater"])
+
+    def test_opening_a_photo_that_is_being_held_keeps_the_tags_on_record(self):
+        self.put_in_file("-XMP-dc:Subject=From another program")
+        self.scan()
+
+        with patch.object(self.photo_search, "extract_embedded_tags",
+                          side_effect=PermissionError(13, "held")):
+            self.json_response(self.get(f"/api/asset?id={self.asset_id}"))
+
+        self.assertEqual(self.stored_keywords(), ["From another program"])
+
+
 class WhatGetsQueuedAndWritten(AutoWriteTestCase):
     def test_naming_a_face_writes_the_name_after_the_quiet_period(self):
         before = self.photo.read_bytes()
