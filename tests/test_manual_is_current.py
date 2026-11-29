@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import isolated_data  # noqa: F401
 import re
 import threading
 import unittest

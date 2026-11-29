@@ -6,6 +6,10 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.59.1 — 2026-11-29
+
+- Running the test suite no longer added lines to the LensLedger log in the user's own data folder. Every test file used a temporary data folder, which was removed when the run ended. LensLedger itself was unchanged.
+
 ## 1.59.0 — 2026-11-29
 
 - The **Publish photos** page gained a **Garbled keywords** card for the garbled copies of accented names and keywords that versions before 1.57.1 wrote into photos. It appeared only when the library database listed a photo that might hold one.

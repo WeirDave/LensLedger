@@ -1,3 +1,4 @@
+import isolated_data  # noqa: F401
 import tempfile
 import unittest
 from pathlib import Path

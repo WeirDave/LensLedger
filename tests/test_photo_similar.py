@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import isolated_data  # noqa: F401
 import random
 import sqlite3
 import tempfile

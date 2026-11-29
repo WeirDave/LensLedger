@@ -5,6 +5,7 @@ Every name here is invented.
 
 from __future__ import annotations
 
+import isolated_data  # noqa: F401
 import shutil
 import sqlite3
 import tempfile

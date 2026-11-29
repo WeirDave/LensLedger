@@ -1,3 +1,4 @@
+import isolated_data  # noqa: F401
 import io
 import json
 import os

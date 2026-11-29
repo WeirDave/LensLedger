@@ -9,6 +9,7 @@ ExifTool itself is stubbed here, so this runs everywhere.
 """
 from __future__ import annotations
 
+import isolated_data  # noqa: F401
 import shutil
 import sys
 import tempfile

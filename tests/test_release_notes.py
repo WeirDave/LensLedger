@@ -6,6 +6,7 @@ Only the notes for the current `APP_VERSION` are checked; older notes predate
 the convention and are left as they are.
 """
 
+import isolated_data  # noqa: F401
 import re
 import unittest
 from pathlib import Path

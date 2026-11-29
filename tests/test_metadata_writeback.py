@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import isolated_data  # noqa: F401
 import array
 import json
 import math
@@ -183,7 +184,9 @@ class TestSemanticClassify(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tmp.name) / "test.sqlite3"
-        os.environ["LENSLEDGER_DATA_DIR"] = self.tmp.name
+        environment = patch.dict(os.environ, {"LENSLEDGER_DATA_DIR": self.tmp.name})
+        environment.start()
+        self.addCleanup(environment.stop)
         from photo_index import connect
         with connect(self.db_path) as con:
             pass
@@ -435,7 +438,9 @@ class TestSemanticClassify(unittest.TestCase):
 class TestPublishSettings(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        os.environ["LENSLEDGER_DATA_DIR"] = self.tmp.name
+        environment = patch.dict(os.environ, {"LENSLEDGER_DATA_DIR": self.tmp.name})
+        environment.start()
+        self.addCleanup(environment.stop)
 
     def tearDown(self):
         self.tmp.cleanup()

@@ -1,3 +1,4 @@
+import isolated_data  # noqa: F401
 import hashlib
 import http.client
 import io

@@ -7,6 +7,7 @@ What no test here can show is how `wt.exe` itself parses the command line, and
 that Windows Terminal closes the old tab on a clean exit. Both need a real
 Windows Terminal; they are the two things to check by hand.
 """
+import isolated_data  # noqa: F401
 import json
 import os
 import shutil
