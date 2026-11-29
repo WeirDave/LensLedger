@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
@@ -454,6 +455,76 @@ class PeopleReviewUndo(AutoWriteTestCase):
         while self.handler.write_tags_job["state"] not in states:
             self.assertLess(time.monotonic(), deadline, self.handler.write_tags_job)
             time.sleep(0.02)
+
+
+class CaptionsAndTitlesFromElsewhere(AutoWriteTestCase):
+    """Text LensLedger never wrote stays, and is never recorded as its own --
+    a record of it would let a later write erase it."""
+
+    CAPTION = "A caption from another program"
+    TITLE = "A title from another program"
+    TEXT = {
+        "IFD0:ImageDescription": CAPTION, "XMP-dc:Description": CAPTION,
+        "IPTC:Caption-Abstract": CAPTION, "XMP-dc:Title": TITLE,
+        "IPTC:ObjectName": TITLE, "XMP-photoshop:Headline": TITLE,
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.put_in_file(*(f"-{field}={value}" for field, value in self.TEXT.items()))
+        self.scan()
+        # Text found in the picture, which must not replace the caption.
+        self.sql("INSERT OR REPLACE INTO text_data(asset_id,ocr_text) VALUES (?,'PLATFORM 4')",
+                 self.asset_id)
+
+    def write_and_check(self):
+        before = self.writes()
+        self.write_queued()
+        self.assertEqual((self.writes(), self.queue()), (before + 1, []), "the photo was written")
+        values = self.photo_search._exiftool_values(self.photo)
+        self.assertEqual({field: values.get(field) for field in self.TEXT}, self.TEXT)
+        for (recorded,) in self.sql("SELECT after_json FROM metadata_publications"):
+            self.assertEqual(set(json.loads(recorded)) & set(self.TEXT), set(),
+                             "a field left alone must not be recorded as written")
+
+    def test_every_people_change_leaves_them_alone_write_after_write(self):
+        with self.subTest("add"):
+            self.send("/api/person/add", id=self.asset_id, name="Casey Example")
+            self.write_and_check()
+        casey = self.sql("SELECT id FROM people")[0][0]
+        with self.subTest("a second write"):
+            self.send("/api/tag/add", id=self.asset_id, tag="harbour")
+            self.write_and_check()
+        with self.subTest("rename"):
+            self.send("/api/person/names", person_id=casey, name="Casey Placeholder", aliases=[])
+            self.write_and_check()
+        with self.subTest("merge"):
+            other = self.person("Robin Sample", "confirmed")
+            with patch.object(self.photo_search, "learn_faces", return_value={"suggestions": 0}):
+                self.send("/api/person/merge", target_person_id=other, source_person_ids=[casey])
+            self.write_and_check()
+        with self.subTest("reject"):
+            self.send("/api/person/state", id=self.asset_id, name="Robin Sample", state="rejected")
+            self.write_and_check()
+        with self.subTest("confirm"):
+            self.send("/api/person/state", id=self.asset_id, name="Robin Sample", state="confirmed")
+            self.write_and_check()
+
+    def test_people_review_and_its_undo_leave_them_alone(self):
+        for action in ("confirmed", "rejected"):
+            with self.subTest(action=action):
+                if action == "rejected":
+                    # A name the file carries gives the rejection, and then its
+                    # undo, something to write.
+                    self.put_in_file(f"-{PEOPLE}+=Casey rejected")
+                    self.scan()
+                person_id = self.person(f"Casey {action}", "suggested")
+                action_id = self.send(
+                    "/api/people/review/decision", asset_id=self.asset_id,
+                    person_id=person_id, action=action)["action_id"]
+                self.write_and_check()
+                self.send("/api/people/review/undo", action_id=action_id)
+                self.write_and_check()
 
 
 class WaitingAndFailing(AutoWriteTestCase):
