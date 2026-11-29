@@ -353,6 +353,7 @@ _NAV_ICONS = {
     "restart": '<path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20.5 4v4.5H16"/>',
     "terminal": '<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="m7 10 3 2.5L7 15"/><path d="M13 15h4"/>',
     "info": '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><path d="M12 7.7v.01"/>',
+    "trash": '<path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l1 13h9l1-13"/><path d="M10 11v5.5"/><path d="M14 11v5.5"/>',
 }
 
 
@@ -438,6 +439,7 @@ def nav_menu(current_page: str = "", library_root: str = "") -> str:
         + _link("/publish", "Publish photos", "publish", "publish")
         + _link("/map", "Photo map", "map", "globe")
         + _link("/?scope=duplicates", "Duplicate photos", "duplicates", "copy")
+        + '<button type="button" class="menu-item" data-panel="trash">' + nav_icon("trash") + '<span>Trash &amp; restore</span></button>'
         + _link("/auto-import", "Auto-import photos", "auto-import", "camera")
         + _link("/settings", "Settings", "settings", "sliders")
         + '</details>'
@@ -1363,6 +1365,19 @@ def check_imported_database(path: Path) -> None:
             con.close()
     except sqlite3.DatabaseError:
         raise ValueError("the database in this export could not be read and was not imported") from None
+
+
+def unused_review_path(con: sqlite3.Connection, wanted: Path) -> Path:
+    """A Review Bin name that no file holds and no entry has recorded. An entry
+    outlives its restore, and each recorded path may appear only once."""
+    candidate, attempt = wanted, 0
+    stamp = f"{dt.datetime.now():%Y%m%d-%H%M%S}"
+    while candidate.exists() or con.execute(
+            "SELECT 1 FROM review_bin WHERE review_path=?", (str(candidate),)).fetchone():
+        attempt += 1
+        extra = stamp if attempt == 1 else f"{stamp}-{attempt}"
+        candidate = wanted.with_name(f"{wanted.stem}-{extra}{wanted.suffix}")
+    return candidate
 
 
 def review_bin_file(recorded_path) -> Path:
@@ -3349,7 +3364,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <li><strong>Trash this photo</strong>, <strong>Trash selected</strong> and the trash buttons on the People review pages first ask in a <strong>Move to Trash?</strong> panel with <strong>Cancel</strong> and <strong>Move to Trash</strong>. Pressing Escape or clicking outside the panel cancels. Every other confirmation in LensLedger (switching or removing a library, installing an update, merging people, deleting safety copies and similar) also appears as a panel inside the page rather than a browser dialog, so it still works when the browser has blocked the page&rsquo;s dialogs.</li>
 </ul>
 <h3>Managing the review bin</h3>
-<p>Open from the hamburger menu (<strong>Trash &amp; restore</strong>):</p>
+<p>Open from the hamburger menu (<strong>Trash &amp; restore</strong>), available on every page, or by clicking the <strong>Review Bin</strong> count at the top of <strong>Scan your photos</strong>:</p>
 <ul>
 <li><strong>Restore</strong> &mdash; move a photo back to its original location</li>
 <li><strong>Delete</strong> &mdash; permanently remove a single photo</li>
@@ -9723,8 +9738,7 @@ class SearchHandler(BaseHTTPRequestHandler):
         review_root = review_bin_root().resolve()
         destination = review_root / Path(asset["relative_path"])
         destination.parent.mkdir(parents=True, exist_ok=True)
-        if destination.exists():
-            destination = destination.with_name(f"{destination.stem}-{dt.datetime.now():%Y%m%d-%H%M%S}{destination.suffix}")
+        destination = unused_review_path(con, destination)
         destination.resolve().relative_to(review_root)
         review_id = con.execute("""INSERT INTO review_bin(asset_id,original_path,original_relative_path,review_path,moved_at)
             VALUES (?,?,?,?,?)""", (int(asset["id"]), str(source), asset["relative_path"], str(destination), utc_now())).lastrowid

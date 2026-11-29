@@ -383,7 +383,7 @@ async function pollOnce() {
       metric('Unidentified faces', c.unidentified_faces, c.unidentified_faces ? () => { window.location.href = '/people'; } : null, 'Detected faces that haven\'t been given a name yet'),
       metric('OCR complete', c.ocr_complete, null, 'Photos scanned for visible text (signs, documents, screens, etc.)'),
       metric('Meaning indexed', c.semantic_indexed, null, 'Photos indexed for meaning search — lets you search by describing what\'s in the photo'),
-      metric('Review Bin', c.review_bin, null, 'Photos you\'ve moved to the review bin for possible removal — not yet permanently deleted'),
+      metric('Review Bin', c.review_bin, c.review_bin ? () => { window.location.href = '/?panel=trash'; } : null, 'Photos you\'ve moved to the Review Bin, not yet permanently deleted — click to restore or delete them'),
     );
     $('cloudScope').textContent = c.cloud_only
       ? `Scans below only cover the ${Number(c.metadata_ready || 0).toLocaleString()} of ${Number(c.assets || 0).toLocaleString()} files already downloaded to this computer. The other ${Number(c.cloud_only).toLocaleString()} are cloud-only placeholders (OneDrive/Dropbox files not yet synced locally) — LensLedger never opens those automatically, since doing so would silently trigger a large download. "Complete" below means complete for the downloaded files, not your whole library.`
@@ -619,7 +619,7 @@ document.addEventListener('keydown', e => {
 });
 
 function openMenu(){$('menuPanel').classList.add('open');$('menuBackdrop').classList.add('open')}function closeMenu(){$('menuPanel').classList.remove('open');$('menuBackdrop').classList.remove('open')}
-document.querySelectorAll('[data-panel]').forEach(b=>b.onclick=()=>{closeMenu();if(b.dataset.panel==='about'){const o=document.getElementById('aboutOverlay');if(o)o.classList.add('open')}else if(b.dataset.panel==='guide'||b.dataset.panel==='update')window.location='/?panel='+b.dataset.panel});
+document.querySelectorAll('[data-panel]').forEach(b=>b.onclick=()=>{closeMenu();if(b.dataset.panel==='about'){const o=document.getElementById('aboutOverlay');if(o)o.classList.add('open')}else window.location='/?panel='+b.dataset.panel});
 document.getElementById('aboutClose').onclick=document.getElementById('aboutOverlay').onclick=function(e){if(e.target===this||e.target.id==='aboutClose')document.getElementById('aboutOverlay').classList.remove('open')};
 $('menuToggle').onclick = e => { e.stopPropagation(); if($('menuPanel').classList.contains('open'))closeMenu();else openMenu(); };
 $('menuClose').onclick = closeMenu; $('menuBackdrop').onclick = closeMenu;

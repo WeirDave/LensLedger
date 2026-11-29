@@ -94,7 +94,7 @@ function closeMenu(){menuPanel.classList.remove('open');menuBackdrop.classList.r
 document.getElementById('menuToggle').onclick=e=>{e.stopPropagation();menuPanel.classList.contains('open')?closeMenu():openMenu()};
 document.getElementById('menuClose').onclick=closeMenu;
 menuBackdrop.onclick=closeMenu;
-document.querySelectorAll('[data-panel]').forEach(b=>b.onclick=()=>{closeMenu();if(b.dataset.panel==='about'){const o=document.getElementById('aboutOverlay');if(o)o.classList.add('open')}else if(b.dataset.panel==='guide'||b.dataset.panel==='update')window.location='/?panel='+b.dataset.panel});
+document.querySelectorAll('[data-panel]').forEach(b=>b.onclick=()=>{closeMenu();if(b.dataset.panel==='about'){const o=document.getElementById('aboutOverlay');if(o)o.classList.add('open')}else window.location='/?panel='+b.dataset.panel});
 document.getElementById('aboutClose').onclick=document.getElementById('aboutOverlay').onclick=function(e){if(e.target===this||e.target.id==='aboutClose')document.getElementById('aboutOverlay').classList.remove('open')};
 window.copyDiagnostics=function(){fetch('/api/diagnostics').then(r=>r.json()).then(d=>{navigator.clipboard.writeText(JSON.stringify(d,null,2));toast('Diagnostics copied')}).catch(()=>toast('Could not copy',true))};
 })();

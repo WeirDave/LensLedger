@@ -535,7 +535,7 @@ fetch('/api/map/points').then(function (r) { return r.json(); }).then(function (
 /* --- Menu / about / stale-banner (unchanged) --- */
 var $ = function (id) { return document.getElementById(id); };
 function openMenu(){$('menuPanel').classList.add('open');$('menuBackdrop').classList.add('open')}function closeMenu(){$('menuPanel').classList.remove('open');$('menuBackdrop').classList.remove('open')}
-document.querySelectorAll('[data-panel]').forEach(function(b){b.onclick=function(){closeMenu();if(b.dataset.panel==='about'){var o=document.getElementById('aboutOverlay');if(o)o.classList.add('open')}else if(b.dataset.panel==='guide'||b.dataset.panel==='update')window.location='/?panel='+b.dataset.panel}});
+document.querySelectorAll('[data-panel]').forEach(function(b){b.onclick=function(){closeMenu();if(b.dataset.panel==='about'){var o=document.getElementById('aboutOverlay');if(o)o.classList.add('open')}else window.location='/?panel='+b.dataset.panel}});
 document.getElementById('aboutClose').onclick=document.getElementById('aboutOverlay').onclick=function(e){if(e.target===this||e.target.id==='aboutClose')document.getElementById('aboutOverlay').classList.remove('open')};
 $('menuToggle').onclick = function(e) { e.stopPropagation(); if($('menuPanel').classList.contains('open'))closeMenu();else openMenu(); };
 $('menuClose').onclick = closeMenu; $('menuBackdrop').onclick = closeMenu;

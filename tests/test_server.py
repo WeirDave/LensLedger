@@ -594,6 +594,34 @@ class ServerWorkflowTests(unittest.TestCase):
         self.assertEqual(con.execute("SELECT COUNT(*) FROM review_bin WHERE restored_at IS NULL").fetchone()[0], 0)
         con.close()
 
+    def test_a_restored_photo_can_be_trashed_and_restored_again(self):
+        names = []
+        for _round in range(3):
+            moved = self.json_response(self.post("/api/review-bin", {"id": self.asset_id}))
+            con = sqlite3.connect(self.database)
+            names.append(con.execute(
+                "SELECT review_path FROM review_bin WHERE id=?", (moved["review_id"],)).fetchone()[0])
+            con.close()
+            self.assertFalse(self.photo.exists())
+            self.assertTrue(Path(names[-1]).is_file())
+
+            self.json_response(self.post("/api/review-bin/restore", {"review_id": moved["review_id"]}))
+            self.assertTrue(self.photo.is_file())
+
+        self.assertEqual(len(set(names)), 3, "each trip keeps its own recorded name")
+
+    def test_a_bulk_trash_after_an_undo_moves_every_photo(self):
+        second, review_ids = self.bin_two_photos()
+        self.json_response(self.post("/api/review-bin/restore-batch", {"review_ids": review_ids}))
+        con = sqlite3.connect(self.database)
+        ids = [int(row[0]) for row in con.execute("SELECT id FROM assets ORDER BY filename")]
+        con.close()
+
+        moved = self.json_response(self.post("/api/review-bin/batch", {"ids": ids}))
+
+        self.assertEqual(moved["moved"], 2)
+        self.assertFalse(self.photo.exists() or second.exists())
+
     def test_a_bulk_trash_that_fails_part_way_leaves_every_photo_where_it_was(self):
         from photo_index import scan_library
 

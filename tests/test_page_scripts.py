@@ -60,6 +60,44 @@ class RemovedSettingsStayRemoved(unittest.TestCase):
         self.assertNotIn("ocr_batch_size", DEFAULTS["scan"])
 
 
+class EveryMenuPanelCanBeOpened(unittest.TestCase):
+    """A panel with nothing to open it is a feature nobody can reach."""
+
+    # Libraries are switched from Settings; this older panel has no button.
+    NO_BUTTON = {"library"}
+
+    def menu(self) -> str:
+        import photo_search
+
+        return photo_search.nav_menu("home", "")
+
+    def test_the_menu_offers_trash_and_restore(self):
+        self.assertRegex(self.menu(), r'data-panel="trash">.*?<span>Trash &amp; restore</span>')
+
+    def test_every_panel_the_home_page_draws_has_a_menu_button(self):
+        drawn = set(re.findall(r"name==='(\w+)'", script("viewer.js").split("async function openMenuPanel")[1]
+                               .split("\nasync function ")[0]))
+        offered = set(re.findall(r'data-panel="(\w+)"', self.menu()))
+        self.assertIn("trash", drawn)
+        self.assertEqual(drawn - offered - self.NO_BUTTON, set())
+
+    def test_other_pages_hand_every_panel_but_about_to_the_home_page(self):
+        checked = 0
+        for path in sorted(WEB_JS.glob("*.js")):
+            source = path.read_text(encoding="utf-8")
+            if "querySelectorAll('[data-panel]')" not in source or path.name == "viewer.js":
+                continue
+            handler = source.split("querySelectorAll('[data-panel]')")[1][:700]
+            self.assertRegex(handler, r"else window\.location='/\?panel='\+", path.name)
+            self.assertNotRegex(handler, r"panel==='(guide|update|trash)'", path.name)
+            checked += 1
+        self.assertEqual(checked, 11)
+
+    def test_the_review_bin_count_opens_the_trash(self):
+        self.assertRegex(script("scan-photos.js"),
+                         r"metric\('Review Bin', c\.review_bin, c\.review_bin \? .*?/\?panel=trash")
+
+
 class MenuIconsAreDrawn(unittest.TestCase):
     def test_menu_entries_use_svg_icons_not_emoji(self):
         import photo_search

@@ -6,6 +6,13 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.61.1 — 2026-11-29
+
+- **Trash & restore** returned to the main menu on every page. The **Review Bin** count on **Scan your photos** opened it too.
+- A photo that had been trashed and restored could be trashed again instead of ending in a database error.
+- A photo that could not be restored from the list showed the reason beneath its name.
+- **Quick guide** and **Check for updates** opened from the menu on **Manage groups**.
+
 ## 1.61.0 — 2026-11-29
 
 - Automatic tags could be searched as soon as they were added. Each library's search index was rebuilt once so that automatic tags added earlier were included.

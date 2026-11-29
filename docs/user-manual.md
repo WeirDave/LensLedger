@@ -472,7 +472,7 @@ The review bin is a safe staging area for photos you want to remove. Photos are 
 
 ### Managing the review bin
 
-Open the review bin from the hamburger menu (**Trash & restore**):
+Open the review bin from the hamburger menu (**Trash & restore**), available on every page, or by clicking the **Review Bin** count at the top of **Scan your photos**:
 
 - **Restore** — move a photo back to its original location
 - **Delete** — permanently remove a single photo

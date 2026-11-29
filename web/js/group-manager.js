@@ -290,6 +290,7 @@ $('menuBackdrop').onclick=closeMenu;
 document.querySelectorAll('[data-panel]').forEach(function(b){b.onclick=function(){
   var panel=b.dataset.panel;
   if(panel==='about'){$('aboutOverlay').classList.add('open');$('aboutClose').onclick=function(){$('aboutOverlay').classList.remove('open')}}
+  else window.location='/?panel='+panel;
 }});
 document.addEventListener('keydown',function(e){if(e.key==='Escape')closeMenu()});
 
