@@ -92,7 +92,8 @@ def find_similar_groups(
         ))
         groups.append([
             {"id": int(row["id"]), "filename": row["filename"], "folder": row["folder"],
-             "capture_date": row["capture_date"], "media_type": row["media_type"]}
+             "capture_date": row["capture_date"], "media_type": row["media_type"],
+             "size_bytes": int(row["size_bytes"])}
             for row in group
         ])
     groups.sort(key=lambda g: (g[0]["folder"], g[0]["filename"]))

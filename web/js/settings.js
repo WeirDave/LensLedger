@@ -197,6 +197,11 @@ async function removeLibrary(path){
 
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
 
+// A change is saved when it is made, so leaving the page cannot lose it.
+document.addEventListener('change',e=>{
+  if(e.target.matches('input,select')&&e.target.closest('.card'))saveSettings();
+});
+
 document.addEventListener('click',e=>{
   if(e.target.id==='saveSettings')saveSettings();
   if(e.target.id==='addLibrary')addLibrary();

@@ -76,7 +76,8 @@ let autoLearnTriggered = false;
 function checkEmpty() {
   const gridEmpty = $('faceGrid').children.length === 0;
   const groupsEmpty = $('matchGroups').children.length === 0;
-  const isEmpty = initialLoadDone && gridEmpty && groupsEmpty;
+  // Faces counted but not yet on the page are still waiting.
+  const isEmpty = initialLoadDone && gridEmpty && groupsEmpty && remaining <= pending.size;
   $('emptyState').hidden = !isEmpty;
   if (isEmpty && !autoLearnTriggered) {
     autoLearnTriggered = true;
@@ -113,6 +114,12 @@ async function autoLearn() {
     $('globalProgress').textContent = error.message || String(error);
   }
   $('emptyState').hidden = false;
+}
+
+// Once a group is settled the grid may be empty while faces are still waiting.
+function refill() {
+  if ($('faceGrid').children.length < 12 && remaining > pending.size) loadMore();
+  else checkEmpty();
 }
 
 function removeCard(card) {
@@ -292,6 +299,7 @@ function addMatchGroup(name, personId, matches, moreData) {
         } else {
           showDoneStatus(name, { auto_confirmed: totalConfirmed + checkedIds.length });
         }
+        refill();
       } catch (error) {
         status.textContent = error.message;
         group.querySelectorAll('button').forEach(b => b.disabled = false);
@@ -399,11 +407,13 @@ function addMatchGroup(name, personId, matches, moreData) {
           showDoneStatus(name, more);
           updateProgress();
         }
+        refill();
       } catch (_) {
         group.remove();
         if (skipped.length) { try { await api('/api/faces/skip', { face_ids: skipped }); } catch (_e) {} }
         skipped.forEach(id => pending.delete(id));
         updateProgress();
+        refill();
       }
     } catch (error) {
       status.textContent = error.message;

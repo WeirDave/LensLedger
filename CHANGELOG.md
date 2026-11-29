@@ -6,6 +6,13 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.62.2 — 2026-11-29
+
+- **Tag faces** showed the next waiting faces after a group was confirmed or dismissed, in place of reporting that none were left.
+- Changes on **Settings** were saved as they were made.
+- Photos under **Duplicate photos** and **Similar photos** showed their folder and file size.
+- Links inside the **Settings** cards became readable in the dark theme.
+
 ## 1.62.1 — 2026-11-29
 
 - A move to or from the Review Bin cut off by LensLedger closing was undone at the next start or scan, so the photo kept its record.

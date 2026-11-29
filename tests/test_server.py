@@ -562,6 +562,16 @@ class ServerWorkflowTests(unittest.TestCase):
         caught.exception.close()
         self.assertTrue(self.photo.is_file())
 
+    def test_each_photo_in_a_duplicate_set_comes_with_its_folder_and_size(self):
+        copy, _copy_id = self.make_duplicate_set()
+
+        for scope in ("duplicates", "similar"):
+            items = self.json_response(self.get(f"/api/library/items?scope={scope}"))["items"]
+            for item in items:
+                self.assertIn("folder", item)
+                self.assertGreater(item["size_bytes"], 0, scope)
+        self.assertTrue(self.json_response(self.get("/api/library/items?scope=duplicates"))["items"])
+
     def test_the_duplicates_view_offers_to_keep_the_best_copy_of_each_set(self):
         self.make_duplicate_set()
         page = self.get("/?scope=duplicates").read().decode("utf-8")

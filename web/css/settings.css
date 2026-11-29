@@ -49,6 +49,8 @@ main{width:min(1060px,calc(100% - 32px));margin:10px auto 18px;display:grid;gap:
 .semantic-install-actions{margin:8px 0}.model-intro{margin:4px 0;font-size:12.5px;color:var(--text-secondary);line-height:1.5}
 .progress-bar{height:6px;border-radius:3px;background:var(--border);overflow:hidden;margin:8px 0}.progress-bar span{display:block;height:100%;background:var(--accent);border-radius:3px;transition:width .3s}.progress-bar.indeterminate span{width:30%;animation:indeterminate 1.5s ease-in-out infinite}@keyframes indeterminate{0%{transform:translateX(-100%)}100%{transform:translateX(400%)}}
 .actions-bar{display:flex;justify-content:flex-end;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)}
+.card a{color:var(--accent)}
+.actions-bar .hint{margin:0 auto 0 0;align-self:center;font-size:12px;color:var(--text-secondary)}
 .toast{position:fixed;bottom:20px;right:20px;padding:10px 16px;border-radius:8px;background:var(--toast-bg,#333);color:var(--toast-text,#fff);font-size:12.5px;font-weight:600;transform:translateY(120%);opacity:0;transition:all .3s;z-index:50;max-width:340px}
 .toast.show{transform:translateY(0);opacity:1}
 .toast.error{background:var(--danger)}

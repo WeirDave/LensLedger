@@ -3026,7 +3026,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <p class="data-location">Database: <code>{html.escape(str(library_db_path(Path(self.library_root))))}</code></p>
 <p class="data-location">Application data: <code>{html.escape(str(data_root()))}</code></p>
 <p class="data-location">Log file: <code>{html.escape(str(data_root() / "Logs" / "LensLedger.log"))}</code></p></section>
-<div class="actions-bar"><button type="button" id="saveSettings">Save settings</button></div>
+<div class="actions-bar"><span class="hint">Changes are saved as you make them.</span><button type="button" id="saveSettings">Save settings</button></div>
 </div></main>
 <div class="toast" id="toast"></div>
 <script src="{asset_url('js/settings.js')}" defer></script>
@@ -3197,7 +3197,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <li><strong>Meaning (AI)</strong> &mdash; semantic search with natural language (requires meaning search)</li>
 <li><strong>Similar photos</strong> &mdash; photos that look alike without being the same file: a resized, recompressed or lightly edited copy, or a burst of near-identical shots. Sets are shown like exact duplicates, with the largest file first. Matching compares the pattern of light and dark in each picture, so a colour and a black-and-white version of the same shot also match, and so can two plain pictures with the same layout. Look through each set before trashing anything; similar is not identical. Videos and RAW files are not compared. A library indexed by an earlier version is fingerprinted on its next scan, which takes a while the first time.</li>
 <li><strong>Needs tags</strong> &mdash; photos that have no tags yet, newest first. Text typed in the search field narrows the list by file or folder name. Folder-derived and hidden tags do not count as tags. The <strong>N need tags</strong> button in the header (for example &ldquo;11 need tags&rdquo;) opens the same list; it is hidden when every photo has tags.</li>
-<li><strong>Exact duplicates</strong> &mdash; photos stored more than once, byte for byte. Each set of copies sits together in the filmstrip, likely original first; a bar separates the sets and each photo is labelled with its place in its set, such as "1 of 2". Ctrl+click the extra copies and choose <strong>Trash selected</strong> to move them to the review bin, or choose <strong>Keep best copies</strong> at the top of the page: it shows how many sets and how much space are involved, keeps the photo listed first in each set, and moves the other copies to the review bin, where each can be put back. Ratings, tags, subjects, notes and confirmed people on the other copies, and the tags their folders gave them, are copied onto the photo that stays. The sets are remembered between visits and only recalculated when the library changes. Also in the menu as <strong>Duplicate photos</strong>.</li>
+<li><strong>Exact duplicates</strong> &mdash; photos stored more than once, byte for byte. Each set of copies sits together in the filmstrip, likely original first; a bar separates the sets and each photo is labelled with its place in its set, such as "1 of 2", and shows its folder and file size. Ctrl+click the extra copies and choose <strong>Trash selected</strong> to move them to the review bin, or choose <strong>Keep best copies</strong> at the top of the page: it shows how many sets and how much space are involved, keeps the photo listed first in each set, and moves the other copies to the review bin, where each can be put back. Ratings, tags, subjects, notes and confirmed people on the other copies, and the tags their folders gave them, are copied onto the photo that stays. The sets are remembered between visits and only recalculated when the library changes. Also in the menu as <strong>Duplicate photos</strong>.</li>
 </ul>
 <h3>Sorting</h3>
 <ul>
@@ -3495,7 +3495,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 
 <section class="manual-section" id="settings">
 <h2>13. Settings</h2>
-<p>Access <a href="/settings">Settings</a> from the navigation menu.</p>
+<p>Access <a href="/settings">Settings</a> from the navigation menu. Each change on that page is saved as soon as it is made.</p>
 <h3>Photo libraries</h3>
 <p>Add, switch, relocate, or remove libraries. See <a href="#library-management">Library Management</a>.</p>
 <h3>Scan preferences</h3>

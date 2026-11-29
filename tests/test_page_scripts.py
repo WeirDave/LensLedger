@@ -98,6 +98,36 @@ class EveryMenuPanelCanBeOpened(unittest.TestCase):
                          r"metric\('Review Bin', c\.review_bin, c\.review_bin \? .*?/\?panel=trash")
 
 
+class FacesStillWaitingAreNotReportedAsNone(unittest.TestCase):
+    def test_the_empty_notice_waits_for_every_counted_face(self):
+        source = script("faces-review.js")
+        body = source.split("function checkEmpty()")[1].split("async function autoLearn")[0]
+        self.assertIn("remaining <= pending.size", body)
+
+    def test_settling_a_group_fetches_the_faces_still_waiting(self):
+        source = script("faces-review.js")
+        confirm_all = source.split("group.querySelector('.confirm-all').onclick")[1]
+        confirm_remaining = source.split("confirmRemBtn.onclick")[1].split("const thumbs = group.querySelector")[0]
+        self.assertEqual(confirm_all.split("$('matchGroups').prepend(group)")[0].count("refill();"), 2)
+        self.assertIn("refill();", confirm_remaining)
+
+
+class SettingsAreSavedAsTheyChange(unittest.TestCase):
+    def test_a_changed_control_saves_the_page(self):
+        source = script("settings.js")
+        self.assertRegex(source, r"addEventListener\('change',e=>\{\s*if\(e\.target\.matches\('input,select'\)"
+                                 r"&&e\.target\.closest\('\.card'\)\)saveSettings\(\)")
+
+
+class DuplicateCardsSayWhereEachCopyIs(unittest.TestCase):
+    def test_a_photo_in_a_set_shows_its_folder_and_size(self):
+        source = script("viewer.js")
+        body = source[source.index("function buildThumb"):]
+        self.assertIn("if(item.set_size){", body)
+        self.assertIn("thumb-folder", body)
+        self.assertIn("fileSize(item.size_bytes)", body)
+
+
 class MenuIconsAreDrawn(unittest.TestCase):
     def test_menu_entries_use_svg_icons_not_emoji(self):
         import photo_search

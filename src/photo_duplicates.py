@@ -103,6 +103,7 @@ def find_exact_duplicate_groups(
                 {
                     "id": int(row["id"]), "filename": row["filename"], "folder": row["folder"],
                     "capture_date": row["capture_date"], "media_type": row["media_type"],
+                    "size_bytes": int(row["size_bytes"]),
                 }
                 for row in ordered
             ])
