@@ -22,10 +22,11 @@
 
 LensLedger is a local-first photo and video index, search, and metadata review
 tool. Point it at a library and it builds a private SQLite catalog without
-uploading your media or changing the originals. Browse by date, search across
-visible subjects and event context, review people suggestions, inspect embedded
-metadata, and explicitly publish approved descriptions, keywords, or people to
-individual JPEG files.
+uploading your media; scanning leaves the originals unchanged. Browse by date,
+search across visible subjects and event context, review people suggestions and
+inspect embedded metadata. Names, tags and ratings you add are written into the
+photos (JPEG, HEIC, PNG, WebP and TIFF) a few seconds later, which can be
+turned off in Settings.
 
 The guided first run suggests likely photo folders and scans the selected
 library while showing live progress. When it finishes, LensLedger reports the
@@ -35,10 +36,10 @@ new files are added, and missing files leave the index. Dropbox and other
 Windows cloud placeholders can be inventoried without forcing a download;
 deeper metadata analysis waits until those files are locally available.
 
-LensLedger runs on **Windows**, **macOS**, and **Linux**. The core features
-(library scanning, search, face detection, metadata editing, and publishing)
-work on all three platforms. Text recognition (OCR) currently requires
-Windows, as it uses the built-in Windows OCR engine.
+LensLedger is built and tested on **Windows**. Scanning, search and face
+detection also run on **macOS** and **Linux**. Writing into photo files uses the
+bundled Windows copy of ExifTool, and text recognition uses the built-in Windows
+OCR engine, so both need Windows.
 
 ## Highlights
 
@@ -55,11 +56,12 @@ Windows, as it uses the built-in Windows OCR engine.
 - One-to-five star ratings from the keyboard, with a rating filter to show only your best shots
 - Combinable filters (date range, several people at once, type, shape, camera, location, folder) and saved collections that remember a search
 - One-step **Keep best copies** for exact duplicates, which carries tags, ratings and people over to the photo that stays
-- Staged edits that remain in LensLedger until explicitly published
-- Field-by-field metadata preview before JPEG writes
-- Timestamped safety copies and decoded-pixel verification after publication
+- Names, tags and ratings written into photos automatically, or only when asked
+- Field-by-field metadata preview with **Preview & publish**
+- A safety copy before every write and a check that the picture is unchanged
 - Reversible review bin and people-review history
-- Local face profiles that never confirm identities automatically
+- Automatic database backups that can be restored from Settings
+- Local face profiles; only very close face matches are confirmed without being shown
 - Exact face boxes during People review when coordinates are available
 - Per-person confirmed, pending-review, and exact-face-location counts with a
   direct link into that person's review queue
@@ -218,7 +220,7 @@ Face Data/
 ```
 
 Each selected library receives its own database, and LensLedger remembers prior
-libraries so they can be reopened from the menu. Photos remain in their original
+libraries so they can be reopened under **Settings → Photo libraries**. Photos remain in their original
 folders. Set `LENSLEDGER_DATA_DIR` before launch to use a different runtime-data
 directory.
 
@@ -272,11 +274,13 @@ model weights from their upstream host.
 ## Safety and privacy
 
 - The server binds only to `127.0.0.1`.
-- Scanning and database edits do not alter media files.
-- Metadata publication is explicit and limited to supported JPEG files.
-- Every publication creates a safety copy and verifies that decoded pixels are unchanged.
+- Scanning does not alter media files.
+- Names, tags, subjects and ratings are written into photos automatically unless
+  **Write changes to photos automatically** is off.
+- Every write takes a safety copy and verifies that decoded pixels are unchanged.
 - Face matching and OCR run locally; no photo is uploaded by LensLedger.
-- Suggested identities remain review-only until a person confirms them.
+- Suggested identities are review-only until confirmed, apart from very close
+  face matches, which **Tag faces** confirms and reports.
 
 ## Project layout
 
@@ -299,13 +303,9 @@ assets/    The app logo and the world-map background image the Photo Map draws o
 tools/     Bundled ExifTool, used to read and write photo metadata.
 tests/     The automated test suite (see "Development" below).
 docs/releases/   One file per released version -- the source of each GitHub release's notes.
-legacy-from-photos-folder/   A few never-committed files (a one-off backfill script,
-                          original tagging data) recovered from a decommissioned
-                          pre-reorganization copy of the app. Kept for reference, not
-                          part of the running application.
 ```
 
-`src/` at a glance -- what each module actually does:
+The main modules in `src/` -- what each one does:
 
 | Module | Purpose |
 | --- | --- |
@@ -326,7 +326,7 @@ legacy-from-photos-folder/   A few never-committed files (a one-off backfill scr
 
 ## Development
 
-The localhost server is intentionally thin around focused service modules:
+The localhost server (`photo_search.py`) sits over focused service modules:
 `photo_index.py` owns catalog and schema work, `metadata_reader.py` owns embedded
 metadata and pixel-integrity checks, `library_config.py` owns per-library state,
 and `semantic_index.py` owns the optional meaning index. This keeps private file
@@ -349,8 +349,7 @@ locally reviewed people. RAW files are inventoried and searchable, but the
 browser viewer does not decode them yet. Audio files such as WAV are outside the
 photo-library inventory.
 Semantic image embeddings run as an optional independent worker so models can
-evolve without rewriting photos or rebuilding the basic inventory. Richer
-duplicate detection remains planned.
+evolve without rewriting photos or rebuilding the basic inventory.
 
 ## Help & Support
 

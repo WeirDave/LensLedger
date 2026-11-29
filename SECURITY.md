@@ -26,7 +26,7 @@ LensLedger is a **local-first desktop application** that runs a local HTTP serve
 
 - There is no LensLedger account, cloud database, or telemetry backend. Your photos, metadata, and SQLite database stay on your machine. The local server binds to `localhost` and is not exposed to the network.
 - Because LensLedger reads and indexes photos from your filesystem, the most serious class of vulnerability is **path traversal** — anything that could trick the server into reading, writing, or deleting files outside the configured library paths. Reports of traversal vectors are especially valued.
-- LensLedger shells out to a bundled ExifTool binary to extract photo metadata. Inputs to ExifTool are file paths from the scanned library; any injection vector that could influence those paths or arguments is in scope.
+- LensLedger shells out to a bundled ExifTool binary to read photo metadata and to write it into photos. Inputs to ExifTool are file paths from the scanned library; any injection vector that could influence those paths or arguments is in scope.
 - The "Trash" feature moves files to a review bin folder and the "Permanent delete" / "Empty trash" actions delete files from disk. These operations are guarded by confirmation prompts in the UI but are irreversible once confirmed.
 
 ## Dependency tracking

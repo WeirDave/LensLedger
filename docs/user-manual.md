@@ -1,6 +1,6 @@
 # LensLedger User Manual
 
-LensLedger is a local-first photo and video indexing tool for Windows. It builds a private, searchable inventory of your photo collection without moving, renaming, uploading, or changing your files. Everything runs on your computer — nothing is sent to the cloud.
+LensLedger is a local-first photo and video indexing tool for Windows. It builds a private, searchable inventory of your photo collection without moving, renaming, uploading, or changing your files. Names, tags, subjects and ratings added afterwards are saved into the photos, unless **Write changes to photos automatically** is turned off in Settings. Everything runs on your computer — nothing is sent to the cloud.
 
 ---
 
@@ -143,9 +143,9 @@ Graphics-card support is set up automatically on Windows with an NVIDIA card and
 
 ### Face detection (optional)
 
-Finds faces in your photos so they can be identified in **People review**. This is optional and a separate download (~500 MB) because the face-detection model's license does not allow LensLedger to bundle it.
+Finds faces in your photos so they can be identified under **Tag faces**. This is optional and a separate download (~500 MB) because the face-detection model's license does not allow LensLedger to bundle it.
 
-To set up face detection, go to **Scan your photos** and click **Set up face detection**.
+To set up face detection, go to **Scan your photos** and click **Set up face detection in Settings**.
 
 Two buttons start a face-detection run on **Scan your photos**:
 
@@ -175,13 +175,13 @@ The home page is the main photo browser with a search toolbar and scrollable fil
 
 ### Search scopes
 
-Use the scope selector next to the search box to choose what to search:
+The buttons under the search box choose what to search: **Everything**, **Photo contents**, **Folder & event** and **Meaning (AI)**. **Special views**, beside them, opens **People**, **Exact duplicates**, **Similar photos** and **Needs tags**.
 
 - **Everything** (default) — searches all of the below combined, and the date a photo was taken. A month ("June"), a year ("2025"), a month and year ("June 2025", "2025-06") or a day ("4th of July") finds photos taken then, along with any photo whose text holds those words, and can be combined with other words ("picnic June 2025"). A month that is also someone's name finds that person unless a day or year is given with it. A word of three or more characters that no photo holds whole is matched as the beginning of a word, so "pic" finds "picnic".
 - **Photo contents** — matches subjects, tags (including automatic tags), people, and OCR text
 - **Folder & event** — matches folder-derived tags
 - **People** — browse and filter by recognized people (shows a card grid)
-- **Meaning** — semantic search with natural language queries (requires meaning search setup)
+- **Meaning (AI)** — semantic search with natural language queries (requires meaning search setup)
 - **Exact duplicates** — photos stored more than once, byte for byte. Each set of copies sits together in the filmstrip, with the likely original first (names marked as a copy, such as `IMG_0001 (copy).jpg`, go last). A bar separates one set from the next, and each photo is labelled with its place in its set, such as "1 of 2", and shows its folder and file size. Type part of a folder or file name to narrow the sets. Ctrl+click the extra copies and choose **Trash selected** to move them to the review bin, or choose **Keep best copies** at the top of the page: it shows how many sets and how much space are involved, keeps the photo listed first in each set, and moves the other copies to the review bin, where each can be put back. Ratings, tags, subjects, notes and confirmed people on the other copies, and the tags their folders gave them, are copied onto the photo that stays. The sets are remembered between visits and only recalculated when the library changes. Also reachable from the menu as **Duplicate photos**.
 - **Similar photos** — photos that look alike without being the same file: a resized, recompressed or lightly edited copy, or a burst of near-identical shots. Sets are shown like exact duplicates, with the largest file first. Matching compares the pattern of light and dark in each picture, so a colour and a black-and-white version of the same shot also match, and so can two plain pictures with the same layout. Look through each set before trashing anything; similar is not identical. Videos and RAW files are not compared. A library indexed by an earlier version is fingerprinted on its next scan, which takes a while the first time.
 - **Needs tags** — photos that have no tags yet, newest first. Text typed in the search field narrows the list by file or folder name. Folder-derived and hidden tags do not count as tags. The **N need tags** button in the header (for example "11 need tags") opens the same list; it is hidden when every photo has tags.
@@ -199,11 +199,11 @@ The **Year** menu beside Sort lists every year that has photos, newest first, wi
 
 ### Rating filter
 
-Use the **Rating** menu next to Sort to show only photos with at least one to five stars, or **★★★★★ only**. It combines with search, the date filter, People, **More filters** and Meaning search.
+Use the **Rating** menu under **Filters** to show only photos with at least one to five stars, or **★★★★★ only**. It combines with search, the other filters and Meaning search.
 
-### More filters
+### Filters
 
-Choose **More filters** next to the Rating menu to narrow any search further. Every filter combines with the others and with every search scope, including Meaning search, Exact duplicates and Needs tags:
+Choose **Filters** beside the search box to narrow any search further. Every filter combines with the others and with every search scope, including Meaning search, Exact duplicates and Needs tags:
 
 - **Taken from** and **Taken until** — a range of dates, typed as `YYYY-MM-DD`. Either can be left empty. The single date picker still shows one day.
 - **People (all of them)** — select one or more people; only photos in which every one of them is confirmed are shown. Hold Ctrl to select several.
@@ -288,7 +288,7 @@ You can hide specific tags for individual photos (e.g. if an auto-generated tag 
 
 ## People and Faces
 
-Go to **People review** from the navigation menu. You don't need to name every face by hand — name a few, then let LensLedger find the rest.
+Go to **Tag faces** from the navigation menu. You don't need to name every face by hand — name a few, then let LensLedger find the rest.
 
 The page shows a grid of unidentified face crops, diversity-sampled to show variety. For each face, you can:
 
@@ -509,7 +509,7 @@ A batch bar appears at the bottom showing the selection count.
 
 ### Database location
 
-By default, databases are stored in `%LOCALAPPDATA%\LensLedger\Libraries\`. When adding a library, you can choose to store the database inside the photo library folder instead.
+By default, each library's database is stored inside it, in a hidden `.LensLedger` folder. When adding a library, you can choose to store the database in `%LOCALAPPDATA%\LensLedger\Libraries\` instead.
 
 ### Verified backups
 
@@ -629,7 +629,7 @@ Ctrl+Break always closes LensLedger immediately, whatever is running.
 | PNG (.png) | Yes | Yes | Yes | Yes |
 | WebP (.webp) | Yes | Yes | Yes | Yes |
 | TIFF (.tif, .tiff) | Yes | Yes | Yes | Yes |
-| GIF (.gif) | No | Yes | Yes | No |
+| GIF (.gif) | No | No | Yes | No |
 | BMP (.bmp) | No | Yes | Yes | No |
 | HEIC / HEIF | No | Yes | Yes * | Yes |
 | RAW (.dng, .cr2, .cr3, .nef, .arw, .orf, .rw2, .raf) | No | No | No | No |

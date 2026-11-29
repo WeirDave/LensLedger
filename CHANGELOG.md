@@ -6,6 +6,13 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.63.1 — 2026-11-29
+
+- **Exact duplicates** opened without reading files, which a finished library scan did ahead of time.
+- **Scan your photos**, thumbnails and the home page folder list stopped waiting on work that could be done less often or in the background.
+- On-screen text, the manual and the README were corrected to match automatic writing into photos, supported formats, database location and safety copies.
+- The third-party notices credited the bundled map libraries.
+
 ## 1.63.0 — 2026-11-29
 
 - A **Select** button let photos be picked with ordinary clicks, and selected photos could be given a person with **Add person**.

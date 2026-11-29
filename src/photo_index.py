@@ -571,6 +571,8 @@ def _configure_connection(con: sqlite3.Connection) -> sqlite3.Connection:
             con.execute(f"ALTER TABLE assets ADD COLUMN {name} {kind}")
     # Made here, after the columns they cover exist. Without them the People
     # pages read the whole of both tables for every person.
+    # The Auto-import folder list asks for each folder's pictures by name.
+    con.execute("CREATE INDEX IF NOT EXISTS idx_assets_folder_filename ON assets(folder, filename)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_asset_people_person ON asset_people(person_id, state, asset_id)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_asset_people_face ON asset_people(face_id)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_face_embeddings_person ON face_embeddings(person_id)")

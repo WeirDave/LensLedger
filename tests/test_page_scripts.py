@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import isolated_data  # noqa: F401
 import re
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -126,6 +128,14 @@ class DuplicateCardsSayWhereEachCopyIs(unittest.TestCase):
         self.assertIn("if(item.set_size){", body)
         self.assertIn("thumb-folder", body)
         self.assertIn("fileSize(item.size_bytes)", body)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class EveryPageScriptParses(unittest.TestCase):
+    def test_no_script_has_a_syntax_error(self):
+        for path in sorted(WEB_JS.glob("*.js")):
+            done = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, f"{path.name}: {done.stderr[:500]}")
 
 
 class MenuIconsAreDrawn(unittest.TestCase):

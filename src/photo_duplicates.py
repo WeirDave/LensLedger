@@ -113,6 +113,12 @@ def find_exact_duplicate_groups(
     return groups
 
 
+def hash_candidates(con: sqlite3.Connection) -> int:
+    """Read the files that might be duplicates ahead of time, so the first look
+    at Exact duplicates does not wait for them. Returns how many sets there are."""
+    return len(find_exact_duplicate_groups(con))
+
+
 def _store_full_hashes(con: sqlite3.Connection, rows: list[tuple[int, int, int, str]]) -> None:
     """Remember hashes for next time. Best effort: a catalog that is busy or
     read-only just means the hash is worked out again."""

@@ -6,6 +6,14 @@ under its own license. The complete upstream notices are retained in
 `tools/ExifTool/exiftool_files/LICENSE` and
 `tools/ExifTool/exiftool_files/README`.
 
+LensLedger bundles two JavaScript libraries for the Photo map:
+
+- Leaflet 1.9.4 (`web/js/leaflet.js`, `web/css/leaflet.css`), copyright Volodymyr
+  Agafonkin and CloudMade, under the BSD 2-Clause License:
+  https://github.com/Leaflet/Leaflet/blob/v1.9.4/LICENSE
+- three.js r128 (`web/js/three-min.js`), copyright the three.js authors, under the
+  MIT License: https://github.com/mrdoob/three.js/blob/r128/LICENSE
+
 The LensLedger MIT license does not replace or modify those third-party terms.
 
 LensLedger also supports an optional InsightFace-based utility for recovering

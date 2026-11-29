@@ -54,6 +54,7 @@ from photo_filters import (
     list_collections, parse_filters, save_collection, search_date, selected_year, year_counts,
 )
 from photo_duplicates import (
+    hash_candidates as hash_duplicate_candidates,
     cached_groups, find_exact_duplicate_groups, library_has_identical_file, merge_into_keeper,
     plan_keep_best, plan_token,
 )
@@ -1106,6 +1107,12 @@ def _run_library_scan_job(handler_class, root, database, started_at):
                 console_log(f"[People] Could not restore links from photo names — {exc}")
         if state == "complete":
             try:
+                with connect(database) as con:
+                    hash_duplicate_candidates(con)
+            except Exception as exc:
+                console_log(f"Exact duplicates: files could not be compared ahead of time — {exc}")
+        if state == "complete":
+            try:
                 pending = pending_scan_counts(database, _configured_semantic_model())
                 parts = []
                 if pending["ocr"]:
@@ -1292,6 +1299,9 @@ def is_same_origin_request(origin: str | None, host: str | None, fetch_site: str
 MEDIA_CONTENT_SECURITY_POLICY = "default-src 'none'; sandbox"
 # Pictures are asked for by number and every library numbers from 1, so a browser
 # may keep one but has to ask each time whether it is still what that number means.
+INTEGRITY_EVERY_SECONDS = 600
+# Database path to (when checked, what SQLite said).
+_integrity_answers: dict[str, tuple[float, str]] = {}
 PICTURE_CACHE_CONTROL = "private, no-cache"
 # How much of a refused request's body is taken in, and for how long, before
 # the connection is closed anyway.
@@ -1362,6 +1372,17 @@ def render_video_thumbnail(source: Path, bucket: int) -> bytes:
     buffer = io.BytesIO()
     frame.convert("RGB").save(buffer, format="JPEG", quality=82)
     return buffer.getvalue()
+
+
+_thumbnail_pruning = threading.Lock()
+
+
+def _prune_thumbnails_once() -> None:
+    if _thumbnail_pruning.acquire(blocking=False):
+        try:
+            prune_thumbnail_cache()
+        finally:
+            _thumbnail_pruning.release()
 
 
 def prune_thumbnail_cache(limit: int = THUMBNAIL_CACHE_LIMIT_BYTES) -> int:
@@ -2963,13 +2984,13 @@ class SearchHandler(BaseHTTPRequestHandler):
 <link rel="stylesheet" href="{asset_url('css/confirm-dialog.css')}"><script src="{asset_url('js/confirm-dialog.js')}"></script><script src="{asset_url('js/theme.js')}"></script></head><body {bootstrap_attr({"csrf": self.csrf_token, "currentLibrary": str(self.library_root), "version": APP_VERSION})}><header><button type="button" class="menu-toggle" id="menuToggle" aria-label="Open menu">☰</button><img src="/logo.png?v={APP_VERSION}" alt=""><div><h1>Scan your photos</h1><p>Everything that makes your library searchable, and your backups</p></div><span class="spacer"></span><button type="button" class="theme-toggle" aria-label="Toggle theme"></button><span class="version">v{APP_VERSION}</span></header>
 {nav_menu("scan-photos", str(self.library_root))}
 <main>
-<section class="card"><h2>Overview</h2><div class="health-summary" id="healthSummary"></div><p class="cloud-scope" id="cloudScope"></p><details class="scan-details"><summary>Database &amp; folder details</summary><div class="health-paths" id="healthPaths"></div><p class="data-location">Your photos stay exactly where they are. The searchable index, backups, and everything else LensLedger creates live separately at <code>{html.escape(str(data_root()))}</code> — never inside your photo folders.</p></details></section>
+<section class="card"><h2>Overview</h2><div class="health-summary" id="healthSummary"></div><p class="cloud-scope" id="cloudScope"></p><details class="scan-details"><summary>Database &amp; folder details</summary><div class="health-paths" id="healthPaths"></div><p class="data-location">Scanning leaves your photos exactly as they are. The searchable index is kept in a hidden <code>.LensLedger</code> folder inside the library, unless the application data folder was chosen for it. Backups, safety copies and logs live at <code>{html.escape(str(data_root()))}</code>.</p></details></section>
 <section class="card job-card"><div class="section-title"><h2>Run all scans</h2><button type="button" class="info-button" data-help="scanAllHelp" aria-label="About Run all scans">i</button></div><div class="help-popover" id="scanAllHelp">Runs the scans below back to back — photo locations, then OCR, then meaning search and face detection if you've already set them up — so you do not have to start each one by hand.</div><div class="job-status"><span class="spinner" id="scanAllSpinner"></span><p id="scanAllMessage">Checking status…</p><span class="elapsed" id="scanAllElapsed"></span></div><div class="progress-bar" id="scanAllBarWrap" hidden><span id="scanAllBar"></span></div><div class="job-actions"><span class="spacer"></span><button type="button" class="secondary" id="pauseScanAll">Stop after this step</button><button type="button" id="startScanAll">Run all scans</button></div></section>
 <section class="card job-card"><div class="section-title"><h2>Photo locations (GPS)</h2><button type="button" class="info-button" data-help="locationHelp" aria-label="About Photo locations">i</button></div><div class="help-popover" id="locationHelp">Finds GPS coordinates embedded in your photos so they appear on the Photo Map. This runs a full incremental scan of your library — it also picks up any new or changed files — and is safe to run any time.</div><div class="job-status"><span class="spinner" id="locationSpinner"></span><p id="locationMessage">Checking status…</p><span class="elapsed" id="locationElapsed"></span></div><div class="progress-bar" id="locationBarWrap" hidden><span id="locationBar"></span></div><div class="health-summary ocr-summary" id="locationMetrics"></div><div class="job-actions"><span class="spacer"></span><button type="button" class="secondary" id="pauseLocation">Pause</button><button type="button" id="startLocation">Scan for photo locations</button></div></section>
 <section class="card job-card"><div class="section-title"><h2>Local text recognition (OCR)</h2><button type="button" class="info-button" data-help="ocrHelp" aria-label="About OCR">i</button></div><div class="help-popover" id="ocrHelp">Reads visible text in photos — signs, screenshots, receipts — so it becomes searchable.</div><div class="job-status"><span class="spinner" id="ocrSpinner"></span><p id="ocrMessage">Loading OCR status…</p><span class="elapsed" id="ocrElapsed"></span></div><div class="progress-bar" id="ocrBarWrap" hidden><span id="ocrBar"></span></div><div class="health-summary ocr-summary" id="ocrMetrics"></div><div class="job-actions" id="ocrActions"><label>Skip photos before <input type="date" id="ocrSince" title="Only process photos taken on or after this date — leave empty to scan everything"></label><label class="rescan-toggle"><input type="checkbox" id="ocrRescan"> Read photos again that have already been read</label><span class="spacer"></span><button type="button" class="secondary" id="pauseOcr">Pause</button><button type="button" id="startOcr">Start / resume OCR</button></div></section>
 <section class="card job-card"><div class="section-title"><h2>Meaning search (optional)</h2><button type="button" class="info-button" data-help="semanticHelp" aria-label="About Meaning search">i</button></div><div class="help-popover" id="semanticHelp">Search photos by what they show, not just their tags — try "a birthday cake" or "someone holding a dog." Runs entirely on this computer; nothing is ever uploaded. It is optional because the model software is a large download (roughly 1-2 GB) most people do not need.</div><div class="job-status"><span class="spinner" id="semanticSpinner"></span><p id="semanticMessage">Checking status…</p><span class="elapsed" id="semanticElapsed"></span></div><div class="progress-bar" id="semanticBarWrap" hidden><span id="semanticBar"></span></div><div class="health-summary ocr-summary" id="semanticMetrics"></div><div class="job-actions" id="semanticInstallActions"><span class="spacer"></span><a href="/settings#meaning-search" class="setup-link" id="installSemantic">Set up meaning search in Settings</a></div><div class="job-actions" id="semanticBuildActions"><button type="button" class="secondary" id="fillSemantic" title="Index every photo that has no meaning data yet, including ones an earlier run could not read">Fill in missing</button><button type="button" class="secondary" id="rescanSemantic" title="Read every photo again from scratch, including ones already indexed">Re-scan everything</button><span class="spacer"></span><button type="button" class="secondary" id="pauseSemantic">Pause</button><button type="button" class="secondary" id="useGpu" hidden title="Switch meaning search to the NVIDIA build of PyTorch so it runs on your graphics card">Use my graphics card</button><button type="button" id="startSemantic">Build / resume meaning index</button></div></section>
 <section class="card job-card"><div class="section-title"><h2>Face detection (optional)</h2><button type="button" class="info-button" data-help="faceHelp" aria-label="About Face detection">i</button></div><div class="help-popover" id="faceHelp">Find faces in photos LensLedger has not looked at yet, so more of your library becomes eligible for People suggestions. Runs entirely on this computer using a local model; nothing is ever uploaded. Scanning tens of thousands of photos can take a while, so it runs in the background and can be paused any time. It is optional and a separate download (roughly 500 MB) because the face-detection model's license does not allow LensLedger to bundle or redistribute it.</div><div class="job-status"><span class="spinner" id="faceScanSpinner"></span><p id="faceScanMessage">Checking status…</p><span class="elapsed" id="faceScanElapsed"></span></div><div class="progress-bar" id="faceScanBarWrap" hidden><span id="faceScanBar"></span></div><div class="health-summary ocr-summary" id="faceScanMetrics"></div><div class="job-actions" id="faceInstallActions"><span class="spacer"></span><a href="/settings#face-detection" class="setup-link" id="installFaceScan">Set up face detection in Settings</a></div><div class="job-actions" id="faceScanActions"><button type="button" class="secondary" id="rescanFaces" title="Scan every photo again, including ones already scanned. Faces already found, and the names given to them, are kept">Re-scan everything</button><span class="spacer"></span><button type="button" class="secondary" id="pauseFaceScan">Pause</button><button type="button" class="secondary" id="useGpuFaces" hidden title="Switch face detection to the graphics-card runtime so it runs on your NVIDIA graphics card">Use my graphics card</button><button type="button" id="startFaceScan">Scan for faces</button></div></section>
-<section class="card"><h2>Backups</h2><div class="backup-row"><button type="button" class="secondary" id="backupDatabase">Create verified database backup</button><span id="backupStatus"></span></div><h3 class="backup-subhead">Photo safety copies</h3><p class="backup-note">Before LensLedger writes tags into a photo it keeps a complete copy of the original, so any write can be undone. These build up as you publish. How long they are kept is set under "Metadata publishing" in <a href="/settings#metadata-publishing">Settings</a>.</p><div class="health-summary ocr-summary" id="photoBackupMetrics"></div><div class="interrupted-writes" id="interruptedWrites" hidden></div><div class="backup-row"><button type="button" class="secondary" id="prunePhotoBackups">Clear copies past the limit</button><button type="button" class="secondary" id="clearPhotoBackups">Clear all safety copies</button><span id="photoBackupStatus"></span></div></section>
+<section class="card"><h2>Backups</h2><div class="backup-row"><button type="button" class="secondary" id="backupDatabase">Create verified database backup</button><span id="backupStatus"></span></div><h3 class="backup-subhead">Photo safety copies</h3><p class="backup-note">Before LensLedger writes tags into a photo it takes a complete copy of the original. Automatic writing removes the copy once the photo passes its check, unless <em>Keep safety copies after writing tags</em> is on in Settings; copies that are kept let a write be undone. How long they are kept is set under "Metadata publishing" in <a href="/settings#metadata-publishing">Settings</a>.</p><div class="health-summary ocr-summary" id="photoBackupMetrics"></div><div class="interrupted-writes" id="interruptedWrites" hidden></div><div class="backup-row"><button type="button" class="secondary" id="prunePhotoBackups">Clear copies past the limit</button><button type="button" class="secondary" id="clearPhotoBackups">Clear all safety copies</button><span id="photoBackupStatus"></span></div></section>
 </main>
 <div class="modal-backdrop" id="scanModalBackdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="scanModalTitle"><div class="modal-head"><h2 id="scanModalTitle"></h2><button type="button" class="modal-close" id="scanModalClose">Close</button></div><div id="scanModalBody"></div></section></div>
 <script src="{asset_url('js/scan-photos.js')}" defer></script>
@@ -3185,7 +3206,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <h3>Backups</h3>
 <p>Click <strong>Create verified database backup</strong> to make a verified copy of your database with an integrity check.</p>
 <h3>Photo safety copies</h3>
-<p>Before LensLedger writes tags into a photo it keeps a complete copy of the original, so the write can be undone. These are the same size as your photos, so writing tags across a whole library means a second copy of that library on the same disk.</p>
+<p>Before LensLedger writes tags into a photo it takes a complete copy of the original. Automatic writing removes it once the photo passes its check, unless <strong>Keep safety copies after writing tags</strong> is on; a copy that is kept lets the write be undone. These are the same size as your photos, so writing tags across a whole library means a second copy of that library on the same disk.</p>
 <p>This section shows how many copies exist, the space they use, and the room left. <strong>Clear copies past the limit</strong> applies the age and size limits from Settings now; <strong>Clear all safety copies</strong> removes every one. Your photos are never touched, but writes already made can no longer be undone afterwards.</p>
 <p>If LensLedger stopped in the middle of writing to a photo, the photos affected are listed here by name, saying whether the original can still be put back.</p>
 <div class="back-to-top"><a href="#top">Back to top</a></div>
@@ -3423,7 +3444,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <h3>Activity log</h3>
 <p>Below the buttons, the <a href="/publish">Publish photos</a> page has an <strong>Activity log</strong> window that shows what LensLedger is doing as it happens &mdash; the same lines the terminal window prints. Starting <strong>Classify photos</strong> or <strong>Write outstanding tags</strong> shows each step, each photo it could not handle, and how the run ended. <strong>Copy</strong> copies the lines and <strong>Clear</strong> empties the window; neither affects the log file. The lines include real photo paths, so remove them before sharing a copy or a screenshot.</p>
 <h3>Sidecar files</h3>
-<p><a href="/settings#metadata-publishing">Settings &gt; Metadata publishing &gt; Write mode</a> chooses where metadata goes: inside the photos, into <code>.xmp</code> companion files beside them, or both. Sidecar mode carries the same information and never modifies an original, which makes it the safer choice if you would rather your photos were not rewritten.</p>
+<p>Under <a href="/settings#metadata-publishing">Settings &gt; Metadata publishing</a>, <strong>Embed tags in photo files</strong> and <strong>Sidecar (.xmp) files for</strong> choose where metadata goes: inside the photos, into <code>.xmp</code> companion files beside them, or both. With embedding off, sidecar files carry the same information and no original is modified, which makes it the safer choice if you would rather your photos were not rewritten.</p>
 <p>An <code>.xmp</code> file another program created is never written over, and when several pictures share one name (<code>IMG_0001.jpg</code> and <code>IMG_0001.cr2</code>) only the one that cannot carry tags itself keeps its tags in the shared sidecar. Photos left out are listed under <strong>could not carry everything</strong> with the reason.</p>
 <h3>Safety features</h3>
 <ul>
@@ -3557,10 +3578,10 @@ class SearchHandler(BaseHTTPRequestHandler):
 <table>
 <tr><th>Format</th><th>Metadata</th><th>Faces</th><th>Viewable</th><th>Publishable</th></tr>
 <tr><td>JPEG (.jpg, .jpeg)</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
-<tr><td>PNG (.png)</td><td>Yes</td><td>Yes</td><td>Yes</td><td>&mdash;</td></tr>
-<tr><td>WebP (.webp)</td><td>Yes</td><td>Yes</td><td>Yes</td><td>&mdash;</td></tr>
-<tr><td>TIFF (.tif, .tiff)</td><td>Yes</td><td>Yes</td><td>Yes</td><td>&mdash;</td></tr>
-<tr><td>GIF (.gif)</td><td>&mdash;</td><td>Yes</td><td>Yes</td><td>&mdash;</td></tr>
+<tr><td>PNG (.png)</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>WebP (.webp)</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>TIFF (.tif, .tiff)</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>GIF (.gif)</td><td>&mdash;</td><td>&mdash;</td><td>Yes</td><td>&mdash;</td></tr>
 <tr><td>BMP (.bmp)</td><td>&mdash;</td><td>Yes</td><td>Yes</td><td>&mdash;</td></tr>
 <tr><td>HEIC / HEIF</td><td>&mdash;</td><td>Yes</td><td>Yes *</td><td>Yes</td></tr>
 <tr><td>RAW (.dng, .cr2, .cr3, .nef, .arw, .orf, .rw2, .raf)</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td></tr>
@@ -3993,6 +4014,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                             con.close()
                     saved = catalog_backups.keep_current(db_dest, "import")
                     catalog_backups.replace_catalog(db_dest, temp_db)
+                    _integrity_answers.clear()
                 finally:
                     for leftover in ("", "-wal", "-shm"):
                         temp_db.with_name(temp_db.name + leftover).unlink(missing_ok=True)
@@ -4025,6 +4047,7 @@ class SearchHandler(BaseHTTPRequestHandler):
             source = database_backup_root() / name
             saved = catalog_backups.keep_current(database, "restore", spare=source)
             catalog_backups.replace_catalog(database, source)
+            _integrity_answers.clear()
         console_log(f"Restore a database backup: restored {name}")
         message = f"Restored the backup {name}"
         if saved:
@@ -8724,10 +8747,19 @@ class SearchHandler(BaseHTTPRequestHandler):
             "pid": os.getpid(),
         })
 
+    def _integrity(self, con) -> str:
+        """SQLite's check of the whole database. It reads every page, so the
+        answer is kept for a while: the Scan page asks every few seconds."""
+        key, now = str(self.db_path), time.monotonic()
+        checked = _integrity_answers.get(key)
+        if checked is None or now - checked[0] > INTEGRITY_EVERY_SECONDS:
+            checked = _integrity_answers[key] = (now, str(con.execute("PRAGMA quick_check").fetchone()[0]))
+        return checked[1]
+
     def diagnostics(self):
         semantic = semantic_status(type(self).db_path)
         with self.db() as con:
-            integrity = str(con.execute("PRAGMA quick_check").fetchone()[0])
+            integrity = self._integrity(con)
             schema_version = int(con.execute("PRAGMA user_version").fetchone()[0])
             counts = {
                 "assets": int(con.execute("SELECT COUNT(*) FROM assets WHERE in_review_bin=0").fetchone()[0]),
@@ -10328,7 +10360,9 @@ class SearchHandler(BaseHTTPRequestHandler):
                 cls.thumbnail_writes += 1
                 prune = cls.thumbnail_writes % THUMBNAIL_PRUNE_EVERY == 0
             if prune:
-                prune_thumbnail_cache()
+                # Off the request: sorting a full cache takes a second or more.
+                threading.Thread(target=_prune_thumbnails_once, name="LensLedger-thumbnails",
+                                 daemon=True).start()
         except OSError:
             if temporary:
                 Path(temporary).unlink(missing_ok=True)
