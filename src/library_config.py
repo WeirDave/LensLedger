@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 from app_paths import (
-    default_library_root, libraries_root, settings_path, write_json_atomically,
+    default_library_root, libraries_root, read_json_object, settings_path, write_json_atomically,
 )
 
 
@@ -49,7 +49,22 @@ def library_db_path(root: Path) -> Path:
         if candidate.is_file():
             return candidate
     label = re.sub(r'[<>:"/\\|?*]+', " ", root.name).strip() or "photo-library"
-    return root / ".LensLedger" / f"LensLedger-{label}.sqlite3"
+    expected = root / ".LensLedger" / f"LensLedger-{label}.sqlite3"
+    if not expected.is_file():
+        # The folder was renamed, taking its database with it under the old name.
+        carried = database_inside(root)
+        if carried:
+            return carried
+    return expected
+
+
+def database_inside(root: Path) -> Path | None:
+    """The one database kept inside a library folder, whatever it is called."""
+    try:
+        found = [path for path in (root / ".LensLedger").glob("LensLedger-*.sqlite3") if path.is_file()]
+    except OSError:
+        return None
+    return found[0] if len(found) == 1 else None
 
 
 def library_db_path_appdata(root: Path) -> Path:
@@ -70,22 +85,14 @@ def associate_db_path(root: Path, db_path: Path) -> None:
 
 
 def _load_db_mappings() -> dict[str, str]:
-    try:
-        raw = json.loads(library_state_file().read_text(encoding="utf-8"))
-        return dict(raw.get("db_mappings", {})) if isinstance(raw, dict) else {}
-    except (OSError, ValueError, json.JSONDecodeError):
-        return {}
+    raw, _damaged = read_json_object(library_state_file())
+    return dict((raw or {}).get("db_mappings", {}))
 
 
 def _save_db_mappings(mappings: dict[str, str]) -> None:
     target = library_state_file()
     target.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            raw = {}
-    except (OSError, ValueError, json.JSONDecodeError):
-        raw = {}
+    raw = _read_state()
     raw["db_mappings"] = mappings
     write_json_atomically(target, raw)
 
@@ -93,7 +100,7 @@ def _save_db_mappings(mappings: dict[str, str]) -> None:
 def load_all_known_libraries() -> list[dict[str, object]]:
     """Return every library ever recorded, including ones whose folders no longer exist."""
     try:
-        value = json.loads(library_state_file().read_text(encoding="utf-8"))
+        value = read_json_object(library_state_file())[0]
         if isinstance(value, dict):
             current_raw = str(value.get("current_root") or value.get("root") or "")
             try:
@@ -136,10 +143,10 @@ def has_chosen_library() -> bool:
     or the home folder when there is none), and nothing may scan it or put
     a `.LensLedger` folder in it.
     """
-    try:
-        value = json.loads(library_state_file().read_text(encoding="utf-8"))
-    except (OSError, ValueError, json.JSONDecodeError):
-        return False
+    value, damaged = read_json_object(library_state_file())
+    if damaged:
+        # Something was recorded, so this is not a first run.
+        return True
     if not isinstance(value, dict):
         return False
     if str(value.get("current_root") or value.get("root") or "").strip():
@@ -150,7 +157,7 @@ def has_chosen_library() -> bool:
 
 def load_library_config() -> dict[str, object]:
     try:
-        value = json.loads(library_state_file().read_text(encoding="utf-8"))
+        value = read_json_object(library_state_file())[0]
         if isinstance(value, dict):
             current = str(value.get("current_root") or value.get("root") or "")
             libraries = value.get("libraries", [])
@@ -195,11 +202,8 @@ def load_library_state() -> Path:
 
 def _read_state() -> dict[str, object]:
     """The whole library-state file, or an empty dict when missing or unreadable."""
-    try:
-        raw = json.loads(library_state_file().read_text(encoding="utf-8"))
-    except (OSError, ValueError, json.JSONDecodeError):
-        return {}
-    return raw if isinstance(raw, dict) else {}
+    raw, _damaged = read_json_object(library_state_file())
+    return raw or {}
 
 
 def _recorded_libraries(state: dict[str, object]) -> list[str]:
@@ -224,7 +228,11 @@ def _recorded_libraries(state: dict[str, object]) -> list[str]:
 
 
 def _write_state(state: dict[str, object]) -> None:
-    library_state_file().parent.mkdir(parents=True, exist_ok=True)
+    target = library_state_file()
+    if read_json_object(target)[1]:
+        # Kept, so that what it recorded can still be recovered by hand.
+        target.replace(target.with_suffix(".damaged"))
+    target.parent.mkdir(parents=True, exist_ok=True)
     write_json_atomically(library_state_file(), state)
 
 

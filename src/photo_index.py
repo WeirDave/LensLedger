@@ -1584,6 +1584,14 @@ def scan_library(
         raise FileNotFoundError(f"The photo folder is not available: {root}")
     con = connect(db_path)
     started = utc_now()
+    # A library moved or renamed since the last scan: its photos are where the
+    # same relative paths now lead.
+    stale = [(str(root / row["relative_path"]), row["id"]) for row in con.execute(
+        "SELECT id, path, relative_path FROM assets WHERE in_review_bin=0")
+        if row["path"] != str(root / row["relative_path"])]
+    if stale:
+        con.executemany("UPDATE OR IGNORE assets SET path=? WHERE id=?", stale)
+        con.commit()
     known = {row["relative_path"]: row for row in con.execute(
         "SELECT id, relative_path, size_bytes, mtime_ns, content_hash, metadata_scanned, "
         "location_scanned, tags_scanned, date_scanned, visual_scanned, facets_scanned, in_review_bin FROM assets"

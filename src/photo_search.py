@@ -261,7 +261,7 @@ def retire_sidecar(photo: Path, relative: str) -> bool:
                    metadata_backups.backup_name(sidecar.stem, "before-sidecar-removal-", timestamp, ".xmp")).resolve()
     destination.relative_to(metadata_backup_root().resolve())
     destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(sidecar), str(destination))
+    file_moves.safe_move(sidecar, destination)
     return True
 
 
@@ -2315,7 +2315,7 @@ def _undo_file_moves(moves: list[tuple[Path, Path]]) -> None:
     for source, destination in reversed(moves):
         try:
             source.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(destination), str(source))
+            file_moves.safe_move(destination, source)
         except OSError as exc:
             console_log(f"Review Bin: could not put a photo back after an error — {destination} — {exc}")
 
@@ -3128,7 +3128,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <h3>Switching libraries</h3>
 <p>Click <strong>Switch</strong> next to any library in the list. Your current library remains in the list and its index is preserved.</p>
 <h3>Relocating a library</h3>
-<p>If you moved your photos from one location to another (for example, from a USB drive to your hard drive), click <strong>Relocate</strong> next to the library. Browse to the new folder location. LensLedger updates all file paths in the database so your existing tags, people, OCR results, and scan data carry over.</p>
+<p>If you moved your photos from one location to another (for example, from a USB drive to your hard drive), click <strong>Relocate</strong> next to the library. Browse to the new folder location. LensLedger updates all file paths in the database so your existing tags, people, OCR results, and scan data carry over. This works for a database kept inside the library folder, which moves with it, as well as one kept in the application data folder. A library folder that was only renamed also finds the database inside it when opened.</p>
 <div class="tip"><strong>Important:</strong> Your photos must already be at the new location before you relocate. LensLedger does not move files &mdash; it updates the database to point at the new path.</div>
 <h3>Removing a library</h3>
 <p>Click <strong>Remove</strong> to take a library out of the list. This does not delete any photos or the database &mdash; it only removes the entry from the library list. You cannot remove the currently active library.</p>
@@ -9629,7 +9629,10 @@ class SearchHandler(BaseHTTPRequestHandler):
         old_root = Path(old_path).resolve()
         database = library_db_path(old_root)
         if not database.is_file():
-            raise ValueError("no database found for the original library")
+            # A database kept inside the folder moved along with it.
+            database = library_db_path(new_root)
+        if not database.is_file():
+            raise ValueError("no database found for the original library, in its old folder or the new one")
         with type(self).library_lock:
             if type(self).library_job.get("state") == "scanning":
                 raise ValueError("cannot relocate while a scan is running")
@@ -9923,7 +9926,7 @@ class SearchHandler(BaseHTTPRequestHandler):
             VALUES (?,?,?,?,?)""", (int(asset["id"]), str(source), asset["relative_path"], str(destination), utc_now())).lastrowid
         con.execute("UPDATE assets SET path=?,in_review_bin=1 WHERE id=?", (str(destination), int(asset["id"])))
         file_moves.note(self.db_path, source, destination)
-        shutil.move(str(source), str(destination))
+        file_moves.safe_move(source, destination)
         moves.append((source, destination))
         return review_id
 
@@ -10071,7 +10074,7 @@ class SearchHandler(BaseHTTPRequestHandler):
         self._free_path_for(con, row["asset_id"], relative)
         destination.parent.mkdir(parents=True, exist_ok=True)
         file_moves.note(self.db_path, source, destination)
-        shutil.move(str(source), str(destination))
+        file_moves.safe_move(source, destination)
         moves.append((source, destination))
         folder = Path(relative).parent.as_posix()
         con.execute(
@@ -10202,7 +10205,12 @@ class SearchHandler(BaseHTTPRequestHandler):
                     # Deleting a photo cannot be undone, so each one is named as it
                     # goes. This log is the only remaining record afterwards.
                     if source.is_file():
-                        source.unlink()
+                        try:
+                            source.unlink()
+                        except OSError as exc:
+                            refused += 1
+                            action.failure(row["original_relative_path"], str(exc))
+                            continue
                         action.note(f"deleted permanently: {row['original_relative_path']}")
                     else:
                         missing += 1
@@ -10357,6 +10365,8 @@ class LensLedgerHTTPServer(ThreadingHTTPServer):
     behavior, not a server bug, so it should not spam the console."""
 
     daemon_threads = True
+    # On Windows "reuse" lets a second copy listen on a port already in use.
+    allow_reuse_address = os.name != "nt"
 
     def handle_error(self, request, client_address):
         exc = sys.exc_info()[1]
@@ -10490,7 +10500,13 @@ def main():
     _settle_interrupted_moves(database)
     SearchHandler.root_given_at_launch = args.root is not None
     SearchHandler.current_library = (root, database); SearchHandler.csrf_token = secrets.token_urlsafe(32)
-    server = LensLedgerHTTPServer(("localhost", args.port), SearchHandler); url = f"http://localhost:{args.port}/"
+    url = f"http://localhost:{args.port}/"
+    try:
+        server = LensLedgerHTTPServer(("localhost", args.port), SearchHandler)
+    except OSError as exc:
+        raise SystemExit(
+            f"LensLedger could not start: port {args.port} is in use, probably by another "
+            f"copy of LensLedger. Close it, or open {url} ({exc})") from None
     settings = load_settings()
     watch_cfg = settings.get("watch", {})
     watcher = FolderWatcher(

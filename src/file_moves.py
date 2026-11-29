@@ -7,6 +7,7 @@ off once the catalog holds it, so one cut off part way can be undone.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -36,6 +37,48 @@ def pending(db_path) -> list[dict]:
         except (ValueError, KeyError, TypeError):
             continue  # a line cut off while it was being written: nothing had moved
     return moves
+
+
+def _digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while block := stream.read(1024 * 1024):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def safe_move(source: Path, destination: Path) -> None:
+    """Move a file so that it is whole in one place or the other at every moment.
+
+    On one drive that is a rename. Between drives the file is copied under a
+    temporary name, checked against the original, and only then given its name
+    and the original removed. Nothing already at `destination` is replaced.
+    """
+    source, destination = Path(source), Path(destination)
+    if destination.exists():
+        raise FileExistsError(errno.EEXIST, "A file is already there", str(destination))
+    try:
+        os.rename(source, destination)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV and getattr(exc, "winerror", None) != 17:
+            raise
+    partial = destination.with_name(f".{destination.name[:200]}.moving")
+    try:
+        shutil.copy2(source, partial)
+        with partial.open("rb+") as stream:
+            os.fsync(stream.fileno())
+        if _digest(partial) != _digest(source):
+            raise OSError(f"The copy of {source.name} did not match the original")
+        os.rename(partial, destination)
+    finally:
+        partial.unlink(missing_ok=True)
+    try:
+        source.unlink()
+    except OSError:
+        # The original cannot be removed, so the move did not happen.
+        destination.unlink(missing_ok=True)
+        raise
 
 
 def note(db_path, source: Path, destination: Path) -> None:
@@ -88,7 +131,7 @@ def settle(db_path) -> list[str]:
                 continue
             try:
                 source.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(destination), str(source))
+                safe_move(destination, source)
             except OSError as exc:
                 unsettled.append(entry)
                 report.append(f"{destination} could not be put back at {source}: {exc}")

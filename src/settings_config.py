@@ -6,7 +6,7 @@ import copy
 import json
 from pathlib import Path
 
-from app_paths import data_root, write_json_atomically
+from app_paths import data_root, read_json_object, write_json_atomically
 
 
 def settings_file() -> Path:
@@ -187,13 +187,17 @@ def load_settings() -> dict:
     # A copy: the nested sections are otherwise DEFAULTS' own dicts, and a
     # caller that edits what it loaded would change the defaults for the
     # rest of the process.
-    try:
-        raw = json.loads(settings_file().read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
-            return _repair(copy.deepcopy(_deep_merge(DEFAULTS, raw)))
-    except (OSError, ValueError, json.JSONDecodeError):
-        pass
-    return copy.deepcopy(DEFAULTS)
+    raw, damaged = read_json_object(settings_file())
+    if raw is not None:
+        return _repair(copy.deepcopy(_deep_merge(DEFAULTS, raw)))
+    settings = copy.deepcopy(DEFAULTS)
+    if damaged:
+        # What was chosen is unknown, so nothing that changes photos or clears
+        # safety copies is assumed.
+        settings["publish"].update(auto_write=False, keep_write_copies=True,
+                                   backup_keep_days=0, backup_max_gb=0)
+        settings["ingest"]["enabled"] = False
+    return settings
 
 
 def save_settings(values: dict) -> None:

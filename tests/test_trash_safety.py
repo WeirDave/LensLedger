@@ -87,7 +87,7 @@ class InterruptedMoves(TrashSafetyTestCase):
         self.assertFalse(self.photo.exists())
 
     def test_the_move_is_noted_before_the_file_is_touched(self):
-        with patch.object(self.photo_search.shutil, "move", side_effect=SystemExit):
+        with patch.object(file_moves, "safe_move", side_effect=SystemExit):
             with self.assertRaises(Exception):
                 self.post("/api/review-bin", {"id": self.asset_id})
         self.assertEqual([entry["from"] for entry in file_moves.pending(self.database)],

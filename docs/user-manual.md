@@ -78,7 +78,7 @@ In **Settings**, click **Switch** next to any library in the list. Your current 
 
 ### Relocating a library
 
-If you moved your photos from one location to another (for example, from a USB drive to your hard drive), click **Relocate** next to the library in **Settings**. Browse to the new folder location. LensLedger updates all file paths in the database so your existing tags, people, OCR results, and scan data carry over. Your photos must already be at the new location before you relocate.
+If you moved your photos from one location to another (for example, from a USB drive to your hard drive), click **Relocate** next to the library in **Settings**. Browse to the new folder location. LensLedger updates all file paths in the database so your existing tags, people, OCR results, and scan data carry over. This works for a database kept inside the library folder, which moves with it, as well as one kept in the application data folder. A library folder that was only renamed also finds the database inside it when opened. Your photos must already be at the new location before you relocate.
 
 ### Removing a library
 

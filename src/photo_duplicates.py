@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import sqlite3
 import threading
@@ -214,6 +215,7 @@ def plan_keep_best(con: sqlite3.Connection, groups: list[list[dict]]) -> list[di
     plan = []
     for group in groups:
         details = []
+        files: set[tuple[int, int]] = set()
         for item in group:
             row = con.execute(
                 "SELECT id, path, relative_path, filename, folder, size_bytes FROM assets "
@@ -222,6 +224,13 @@ def plan_keep_best(con: sqlite3.Connection, groups: list[list[dict]]) -> list[di
             ).fetchone()
             if row is None or not Path(row["path"]).is_file():
                 continue
+            # A folder shortcut lists one file twice. Moving the "extra" name
+            # would move the only copy.
+            found = os.stat(row["path"])
+            identity = (found.st_dev, found.st_ino)
+            if found.st_ino and identity in files:
+                continue
+            files.add(identity)
             details.append(row)
         if len(details) < 2:
             continue

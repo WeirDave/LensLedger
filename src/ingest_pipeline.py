@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+import file_moves
 from console_log import log as console_log
 from app_paths import data_root
 from photo_index import (
@@ -368,7 +369,7 @@ class IngestPipeline:
                 counter += 1
 
         try:
-            shutil.move(str(path), str(dest_path))
+            file_moves.safe_move(path, dest_path)
             self._stats["imported"] += 1
             actual_subfolder = dest_dir.relative_to(self._destination).as_posix()
             console_log(f"Auto-import: imported {path.name} → {actual_subfolder}")

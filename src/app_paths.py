@@ -60,6 +60,44 @@ def log_dir() -> Path:
     return data_root() / "Logs"
 
 
+def _spare(path: Path) -> Path:
+    return path.with_suffix(path.suffix + ".bak")
+
+
+def _keep_copy(path: Path) -> None:
+    """A second copy of what was just saved, for when the file cannot be read."""
+    try:
+        _spare(path).write_bytes(path.read_bytes())
+    except OSError:
+        pass
+
+
+def read_json_object(path: Path) -> tuple[dict | None, bool]:
+    """(what the file holds, whether it is damaged).
+
+    A file that cannot be read is answered from the copy kept at the last save.
+    "Damaged" means the file is there and neither it nor the copy can be used.
+    A file that was never written gives (None, False).
+    """
+    for candidate in (path, _spare(path)):
+        for attempt in range(3):
+            try:
+                value = json.loads(candidate.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                break
+            except ValueError:
+                break
+            except OSError:
+                time.sleep(0.05)
+                continue
+            if isinstance(value, dict):
+                return value, False
+            break
+        if candidate == path and not path.exists():
+            return None, False
+    return None, path.exists()
+
+
 def write_json_atomically(path: Path, data, *, attempts: int = 5) -> None:
     """Write JSON by replacing the file, retrying a locked destination.
 
@@ -70,11 +108,15 @@ def write_json_atomically(path: Path, data, *, attempts: int = 5) -> None:
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    with temporary.open("w", encoding="utf-8") as stream:
+        stream.write(json.dumps(data, indent=2))
+        stream.flush()
+        os.fsync(stream.fileno())
     delay = 0.05
     for attempt in range(attempts):
         try:
             temporary.replace(path)
+            _keep_copy(path)
             return
         except OSError:
             if attempt == attempts - 1:

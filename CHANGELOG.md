@@ -6,6 +6,15 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.62.4 — 2026-11-29
+
+- A library folder that had been moved or renamed found the database inside it, photo paths were updated by the next scan, and **Relocate** worked for it.
+- Moves between drives, by **Auto-import** and the Review Bin, removed the original only after the copy was checked.
+- A damaged settings file or library record was answered from the copy kept at the last save. With neither readable, LensLedger did not write to photos, clear safety copies or import until settings were saved again.
+- **Keep best copies** no longer moved a file listed twice through a folder shortcut.
+- **Empty trash** carried on past a file that was in use.
+- A second copy of LensLedger on Windows could no longer run on the same port.
+
 ## 1.62.3 — 2026-11-29
 
 - **Similar photos** used a small fraction of the memory it did in large libraries and found the same groups.
