@@ -6,6 +6,11 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.57.1 — 2026-11-28
+
+- Adding or confirming a person no longer wrote a second, garbled copy of an accented name or keyword into the photo.
+- IPTC text written by other software in the Western European character set was shown correctly in the **Description** box and under **Capture details** on a photo's page, so publishing no longer wrote replacement characters over its accented letters.
+
 ## 1.57.0 — 2026-11-28
 
 - The **Publish photos** page had one **Write outstanding tags** button in place of **Write all tags** and **Publish all**. It wrote everything outstanding, with newly named people first.

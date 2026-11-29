@@ -789,22 +789,46 @@ def _run_exiftool_write(options: list[str], target: Path) -> subprocess.Complete
         shutil.rmtree(folder, ignore_errors=True)
 
 
+def _decode_unmarked_iptc(value: object) -> object:
+    """Read IPTC text from a file that does not declare a character set.
+
+    ExifTool reads such text as cp1252, one character per byte, but LensLedger
+    and much other software store UTF-8 there. Asking ExifTool for UTF-8
+    instead would turn genuine cp1252 letters into "?", so the stored bytes are
+    recovered here and read as UTF-8 only when they are valid UTF-8.
+    """
+    if isinstance(value, list):
+        return [_decode_unmarked_iptc(item) for item in value]
+    if not isinstance(value, str):
+        return value
+    try:
+        stored = bytearray()
+        for character in value:
+            try:
+                stored += character.encode("cp1252")
+            except UnicodeEncodeError:
+                # The bytes cp1252 leaves undefined arrive as the same number.
+                stored += character.encode("latin-1")
+        return stored.decode("utf-8")
+    except UnicodeError:
+        return value
+
+
 def _exiftool_values(path: Path) -> dict[str, object]:
     result = _run_exiftool([
         "-j", "-G1", "-struct", "-EXIF:ImageDescription", "-XMP-dc:Description",
         "-IPTC:Caption-Abstract", "-XMP-dc:Title", "-IPTC:ObjectName",
         "-XMP-photoshop:Headline", "-XMP-dc:Subject", "-IPTC:Keywords",
         "-XMP-microsoft:LastKeywordXMP", "-XMP-iptcExt:PersonInImage",
-        "-XMP-xmp:Rating", str(path),
+        "-XMP-xmp:Rating", "-IPTC:CodedCharacterSet", str(path),
     ])
     rows = json.loads(result.stdout)
-    return rows[0] if rows else {}
-
-
-def _iptc_utf8_value(path: Path, field: str) -> str:
-    result = _run_exiftool(["-j", "-G1", "-charset", "iptc=UTF8", f"-{field}", str(path)])
-    rows = json.loads(result.stdout)
-    return str(rows[0].get(field, "")) if rows else ""
+    values = rows[0] if rows else {}
+    if values.pop("IPTC:CodedCharacterSet", None) != "UTF8":
+        for field in values:
+            if field.startswith("IPTC:"):
+                values[field] = _decode_unmarked_iptc(values[field])
+    return values
 
 
 def create_verified_database_backup(db_path: Path) -> Path:
@@ -5007,9 +5031,9 @@ class SearchHandler(BaseHTTPRequestHandler):
         # typed here does replace a title, because it was chosen.
         relative_path = asset["relative_path"]
         write_description = not self._holds_other_text(
-            con, path, relative_path, before, "description", description)
+            con, relative_path, before, "description", description)
         write_subject = bool(subject) or not self._holds_other_text(
-            con, path, relative_path, before, "subject", "")
+            con, relative_path, before, "subject", "")
         after = {
             "XMP-dc:Subject": keywords,
             "IPTC:Keywords": keywords,
@@ -5162,7 +5186,7 @@ class SearchHandler(BaseHTTPRequestHandler):
     # value LensLedger wrote can come back shorter than it went in.
     _IPTC_LENGTH_LIMITS = {"IPTC:ObjectName": 64, "IPTC:Caption-Abstract": 2000}
 
-    def _holds_other_text(self, con, path: Path, relative_path: str, before: dict,
+    def _holds_other_text(self, con, relative_path: str, before: dict,
                           category: str, current: str) -> bool:
         """True when the photo's caption or title (`category`) is one LensLedger
         neither holds now nor ever wrote into it."""
@@ -5185,10 +5209,6 @@ class SearchHandler(BaseHTTPRequestHandler):
                 cut_short = (limit is not None and len(value.encode("utf-8")) >= limit - 3
                              and any(text.startswith(value) for text in ours))
                 if value in ours or cut_short:
-                    continue
-                # The values above are read as Western European text, which
-                # garbles the accented IPTC text LensLedger writes as UTF-8.
-                if field.startswith("IPTC:") and comparable(_iptc_utf8_value(path, field)) in ours:
                     continue
                 return True
         return False

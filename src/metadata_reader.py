@@ -18,7 +18,12 @@ def _text_value(value: object) -> str:
     if value is None:
         return ""
     if isinstance(value, bytes):
-        value = value.decode("utf-8", errors="replace").strip("\x00")
+        try:
+            value = value.decode("utf-8")
+        except UnicodeDecodeError:
+            # IPTC without the UTF-8 marker is conventionally Latin-1/cp1252.
+            value = value.decode("cp1252", errors="replace")
+        value = value.strip("\x00")
     return str(value).strip()
 
 

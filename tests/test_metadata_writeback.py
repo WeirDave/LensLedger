@@ -677,6 +677,78 @@ class TestWriteTagsEndpoint(unittest.TestCase):
         self.assertEqual(sorted(people), ["Marta Quill", "Otto Brandt"])
         self.assertEqual(len(keywords), len({k.casefold() for k in keywords}))
 
+    def _add_person(self, name):
+        result = self.json_response(self.post(
+            "/api/person/add", {"id": self.asset_id, "name": name},
+        ))
+        self.assertTrue(result["ok"], result)
+
+    def _list_field(self, values, field):
+        return sorted(self.photo_search.SearchHandler._metadata_values(values.get(field)))
+
+    def test_adding_people_keeps_one_copy_of_each_accented_name(self):
+        """IPTC read back as Western European text was merged into the next
+        write as a second, garbled name."""
+        self._exiftool_or_skip()
+        # "Ł" is stored as a byte that the Western European code page leaves
+        # undefined.
+        names = ["Zoë Quill", "Łucja Brandt", "Marta Quill"]
+        for name in names:
+            self._add_person(name)
+
+        values = self.photo_search._exiftool_values(self.photo)
+        for field in ("XMP-dc:Subject", "IPTC:Keywords",
+                      "XMP-microsoft:LastKeywordXMP", "XMP-iptcExt:PersonInImage"):
+            with self.subTest(field=field):
+                self.assertEqual(self._list_field(values, field), sorted(names))
+        stored = json.loads(self.photo_search._run_exiftool(
+            ["-j", "-G1", "-charset", "iptc=UTF8", "-IPTC:Keywords", str(self.photo)]).stdout)[0]
+        self.assertEqual(self._list_field(stored, "IPTC:Keywords"), sorted(names))
+        con = sqlite3.connect(self.database)
+        tags = {row[0] for row in con.execute(
+            "SELECT t.name FROM asset_tags at JOIN tags t ON t.id=at.tag_id WHERE at.asset_id=?",
+            (self.asset_id,))}
+        con.close()
+        self.assertEqual({tag for tag in tags if not tag.isascii()},
+                         {"Zoë Quill", "Łucja Brandt"})
+
+    def test_adding_people_keeps_western_european_iptc_from_other_software(self):
+        self._exiftool_or_skip()
+        self.photo_search._run_exiftool([
+            "-overwrite_original", "-charset", "iptc=Latin",
+            "-IPTC:Keywords+=Café", "-IPTC:Keywords+=Zoë Quill",
+            "-IPTC:Caption-Abstract=Fête at the harbour", str(self.photo),
+        ])
+        from metadata_reader import read_embedded_metadata
+        self.assertEqual(read_embedded_metadata(self.photo)["description"], "Fête at the harbour")
+
+        self._add_person("Zoë Quill")
+        self._add_person("Marta Quill")
+
+        values = self.photo_search._exiftool_values(self.photo)
+        for field in ("XMP-dc:Subject", "IPTC:Keywords"):
+            with self.subTest(field=field):
+                self.assertEqual(self._list_field(values, field),
+                                 ["Café", "Marta Quill", "Zoë Quill"])
+        self.assertEqual(values.get("IPTC:Caption-Abstract"), "Fête at the harbour")
+        self.assertIn("Fête at the harbour".encode("cp1252"), self.photo.read_bytes(),
+                      "a caption that was not rewritten keeps its stored bytes")
+        self.assertEqual(read_embedded_metadata(self.photo)["description"], "Fête at the harbour")
+
+    def test_iptc_that_declares_utf8_is_read_as_declared(self):
+        self._exiftool_or_skip()
+        # A keyword that really does contain these two characters, in a file
+        # that says it is UTF-8, is not decoded a second time.
+        self.photo_search._run_exiftool([
+            "-overwrite_original", "-charset", "iptc=UTF8", "-IPTC:CodedCharacterSet=UTF8",
+            "-IPTC:Keywords+=Zoë Quill", "-IPTC:Keywords+=Ã«", str(self.photo),
+        ])
+
+        values = self.photo_search._exiftool_values(self.photo)
+
+        self.assertEqual(self._list_field(values, "IPTC:Keywords"), ["Zoë Quill", "Ã«"])
+        self.assertNotIn("IPTC:CodedCharacterSet", values)
+
     def _save_with_displaced_maker_note(self):
         """Rewrite the photo so its maker note sits later in the file than its
         own value offsets claim -- what an editor that moves the EXIF block
