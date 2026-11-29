@@ -57,6 +57,74 @@ def _valid_date(value: str, end: bool = False) -> str:
         return ""
 
 
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july",
+           "august", "september", "october", "november", "december")
+_SEARCH_YEAR_RE = re.compile(r"(?:19|20)\d\d")
+_SEARCH_DAY_RE = re.compile(r"(\d{1,2})(?:st|nd|rd|th)?")
+_SEARCH_DATE_RE = re.compile(r"((?:19|20)\d\d)[-_](\d\d)(?:[-_](\d\d))?")
+
+
+@dataclass(frozen=True)
+class SearchDate:
+    """A date taken named in a search, and the search words that are not part of it."""
+    year: int = 0
+    month: int = 0
+    day: int = 0
+    words: tuple[str, ...] = ()
+
+    def clauses(self) -> tuple[list[str], list[object]]:
+        """SQL conditions on the ``assets a`` row."""
+        clauses: list[str] = []
+        values: list[object] = []
+        for start, width, number in ((1, 4, self.year), (6, 2, self.month), (9, 2, self.day)):
+            if number:
+                clauses.append(f"substr(a.capture_date,{start},{width})=?")
+                values.append(f"{number:0{width}d}")
+        return clauses, values
+
+
+def _day_at(words: list[str], position: int) -> int:
+    if not 0 <= position < len(words):
+        return 0
+    match = _SEARCH_DAY_RE.fullmatch(words[position])
+    return int(match[1]) if match and 1 <= int(match[1]) <= 31 else 0
+
+
+def search_date(words: list[str]) -> SearchDate | None:
+    """The date a search names, such as "June", "July 4th 2025" or "2025-06",
+    or None when it names none, or more than one of the same part."""
+    lowered = [word.casefold() for word in words]
+    months = [at for at, word in enumerate(lowered) if word in _MONTHS]
+    years = [at for at, word in enumerate(lowered) if _SEARCH_YEAR_RE.fullmatch(word)]
+    dates = [at for at, word in enumerate(lowered) if _SEARCH_DATE_RE.fullmatch(word)]
+    if max(len(months), len(years), len(dates)) != 1 or (dates and (months or years)):
+        return None
+    year = month = day = 0
+    used: set[int] = set()
+    if dates:
+        year, month, day = (int(part or 0) for part in _SEARCH_DATE_RE.fullmatch(lowered[dates[0]]).groups())
+        if not 1 <= month <= 12 or day > 31:
+            return None
+        used.add(dates[0])
+    if years:
+        year = int(lowered[years[0]])
+        used.add(years[0])
+    if months:
+        at = months[0]
+        month = _MONTHS.index(lowered[at]) + 1
+        used.add(at)
+        # "July 4", "4 July" or "4th of July".
+        for position, joined in ((at + 1, ()), (at - 1, ()), (at - 2, (at - 1,))):
+            if _day_at(lowered, position) and all(lowered[word] == "of" for word in joined):
+                day = _day_at(lowered, position)
+                used.update((position, *joined))
+                break
+    first = min(used)
+    if first and lowered[first - 1] == "in":
+        used.add(first - 1)
+    return SearchDate(year, month, day, tuple(word for at, word in enumerate(words) if at not in used))
+
+
 @dataclass
 class Filters:
     from_date: str = ""

@@ -14,7 +14,7 @@ from PIL import Image
 
 import photo_index
 
-OLD_VERSION = photo_index.SEARCH_ROWID_VERSION - 1
+OLD_VERSION = photo_index.SEARCH_REWRITE_VERSION - 1
 COLUMNS = "asset_id, path, folder, tags, ocr_text, caption"
 
 

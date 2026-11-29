@@ -48,10 +48,12 @@ MEDIA_EXTENSIONS = {
 RAW_EXTENSIONS = {".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".raf"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".wmv", ".mpg", ".mpeg", ".mkv"}
 IMAGE_EXTENSIONS = MEDIA_EXTENSIONS - VIDEO_EXTENSIONS - RAW_EXTENSIONS
-SCHEMA_VERSION = 30
-# From this version on, a photo's id is the rowid of its row in the search
-# table, so that one row can be found without reading the whole table.
-SEARCH_ROWID_VERSION = 29
+SCHEMA_VERSION = 31
+# A database numbered below this has its search table rewritten when it is
+# opened. Versions before 29 let SQLite choose each row's rowid, which has to be
+# the photo's id so that one row can be found without reading the whole table.
+# Versions before 31 left automatic tags out of the table.
+SEARCH_REWRITE_VERSION = 31
 SQLITE_BUSY_TIMEOUT_MS = 30_000
 # Photos removed from the index in one transaction. The pause between two
 # transactions lets work that is waiting to write get its turn: SQLite does not
@@ -609,12 +611,12 @@ def _configure_connection(con: sqlite3.Connection) -> sqlite3.Connection:
             )
         _broken_stream_cleared = True
     con.commit()
-    _key_search_rows_by_asset(con)
+    _rewrite_stale_search_table(con)
     version = _schema_version(con)
-    # A number below SEARCH_ROWID_VERSION here was written by an older
+    # A number below SEARCH_REWRITE_VERSION here was written by an older
     # LensLedger a moment ago. It is left, so that the next connection sees it
     # and rewrites the search table.
-    if version >= SEARCH_ROWID_VERSION and version != SCHEMA_VERSION:
+    if version >= SEARCH_REWRITE_VERSION and version != SCHEMA_VERSION:
         con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         con.commit()
     return con
@@ -624,22 +626,22 @@ def _schema_version(con: sqlite3.Connection) -> int:
     return int(con.execute("PRAGMA user_version").fetchone()[0])
 
 
-def _key_search_rows_by_asset(con: sqlite3.Connection) -> None:
-    """Rewrite a search table whose rowids are not the photo ids.
+def _rewrite_stale_search_table(con: sqlite3.Connection) -> None:
+    """Rewrite a search table an older version left incomplete or misnumbered.
 
-    Versions before SEARCH_ROWID_VERSION let SQLite choose each rowid, and set
-    the schema number back to their own when they open the database, so this
-    runs again after going back to one of them.
+    Versions before SEARCH_REWRITE_VERSION set the schema number back to their
+    own when they open the database, so this runs again after going back to one
+    of them.
     """
-    if _schema_version(con) >= SEARCH_ROWID_VERSION:
+    if _schema_version(con) >= SEARCH_REWRITE_VERSION:
         return
     # The write lock is taken before looking again, so that of several
     # connections opening at once only one rewrites the table. The new number
     # is saved with it, or neither is.
     con.execute("BEGIN IMMEDIATE")
-    if _schema_version(con) < SEARCH_ROWID_VERSION:
+    if _schema_version(con) < SEARCH_REWRITE_VERSION:
         rewrite_search_table(con)
-        con.execute(f"PRAGMA user_version={SEARCH_ROWID_VERSION}")
+        con.execute(f"PRAGMA user_version={SEARCH_REWRITE_VERSION}")
     con.commit()
 
 

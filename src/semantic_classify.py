@@ -11,7 +11,7 @@ try:
 except ImportError:  # NumPy is optional; the pure-Python path below still works.
     np = None
 
-from photo_index import connect
+from photo_index import connect, rebuild_search_row
 
 
 _BASE_TERMS = [
@@ -343,6 +343,7 @@ def classify_library(
                     (row["asset_id"], tag_id, round(score, 4)),
                 )
                 counts["tags_added"] += 1
+            rebuild_search_row(con, row["asset_id"])
 
         counts["classified"] += 1
         if progress:
@@ -356,5 +357,9 @@ def classify_library(
 def clear_classifications(db_path: Path) -> int:
     """Remove all semantic_auto tags. Returns count removed."""
     with connect(db_path) as con:
+        tagged = [row[0] for row in con.execute(
+            "SELECT DISTINCT asset_id FROM asset_tags WHERE source='semantic_auto'")]
         cursor = con.execute("DELETE FROM asset_tags WHERE source='semantic_auto'")
+        for asset_id in tagged:
+            rebuild_search_row(con, asset_id)
         return cursor.rowcount

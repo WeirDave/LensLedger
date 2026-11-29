@@ -1721,6 +1721,73 @@ class ServerWorkflowTests(unittest.TestCase):
         con.close()
         return face_id
 
+    def _picture(self, path: str, held: str = ""):
+        """(status, ETag, Cache-Control, body) of a picture, asked for as a browser
+        that already holds the one tagged ``held`` asks."""
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+        try:
+            connection.request("GET", path, headers={"If-None-Match": held} if held else {})
+            response = connection.getresponse()
+            return (response.status, response.getheader("ETag"), response.getheader("Cache-Control"),
+                    response.read())
+        finally:
+            connection.close()
+
+    def test_a_picture_the_browser_holds_is_checked_before_it_is_shown_again(self):
+        face_id = self._face_on_a_big_photo("held.jpg", (0.40, 0.35, 0.60, 0.65))
+        for path in (f"/thumb?id={self.asset_id}", f"/media?id={self.asset_id}",
+                     f"/media-face?face_id={face_id}"):
+            with self.subTest(path=path):
+                status, etag, cache, body = self._picture(path)
+                self.assertEqual((status, cache), (200, "private, no-cache"))
+                self.assertTrue(etag and body)
+                status, again, _cache, body = self._picture(path, etag)
+                self.assertEqual((status, again, body), (304, etag, b""))
+
+    def test_a_changed_photo_is_sent_again(self):
+        path = f"/thumb?id={self.asset_id}"
+        _status, etag, _cache, body = self._picture(path)
+        Image.new("RGB", (48, 36), (200, 20, 20)).save(self.photo, quality=92)
+
+        status, new_etag, _cache, new_body = self._picture(path, etag)
+
+        self.assertEqual(status, 200)
+        self.assertNotEqual(new_etag, etag)
+        self.assertNotEqual(new_body, body)
+
+    def test_another_library_s_photo_with_the_same_number_is_sent_in_place_of_the_held_one(self):
+        from photo_index import scan_library
+
+        other = self.root / "other photos"
+        other.mkdir()
+        Image.new("RGB", (32, 24), (200, 160, 20)).save(other / "different.jpg", quality=92)
+        database = self.root / "other.sqlite3"
+        self.assertEqual(scan_library(other, database), 0)
+        paths = (f"/thumb?id={self.asset_id}", f"/media?id={self.asset_id}")
+        held = {path: self._picture(path) for path in paths}
+
+        self.photo_search.SearchHandler.current_library = (other.resolve(), database)
+
+        for path, (_status, etag, _cache, body) in held.items():
+            with self.subTest(path=path):
+                status, _etag, _cache, new_body = self._picture(path, etag)
+                self.assertEqual(status, 200)
+                self.assertNotEqual(new_body, body)
+
+    def test_automatic_tags_are_found_by_everything_and_photo_contents_searches(self):
+        from photo_index import connect, rebuild_search_row, set_source_tags
+
+        con = connect(self.database)
+        set_source_tags(con, self.asset_id, "semantic_auto", ["lighthouse"])
+        rebuild_search_row(con, self.asset_id)
+        con.commit()
+        con.close()
+
+        for scope in ("all", "image"):
+            with self.subTest(scope=scope):
+                page = self.json_response(self.get(f"/api/library/items?q=lighthouse&scope={scope}"))
+                self.assertEqual([item["id"] for item in page["items"]], [self.asset_id])
+
     def _thumbnail(self, face_id, size=None):
         import io
         query = f"/media-face?face_id={face_id}" + (f"&size={size}" if size is not None else "")

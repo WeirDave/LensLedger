@@ -51,7 +51,7 @@ from face_locations import (
 )
 from photo_filters import (
     LOCATIONS, KINDS, SHAPES, collection_query, delete_collection, filter_clauses, keep_matching_ids,
-    list_collections, parse_filters, save_collection, selected_year, year_counts,
+    list_collections, parse_filters, save_collection, search_date, selected_year, year_counts,
 )
 from photo_duplicates import (
     cached_groups, find_exact_duplicate_groups, library_has_identical_file, merge_into_keeper,
@@ -118,6 +118,7 @@ from xmp_sidecar import SidecarRefused, is_lensledger_sidecar, write_sidecar
 
 
 TOKEN_RE = re.compile(r"[\w'-]+", re.UNICODE)
+SEARCHABLE_RE = re.compile(r"[^\W_]")
 LIKE_ESCAPE_RE = re.compile(r"([\\%_])")
 PAGE_SIZE = 250  # default; overridden per-request from settings
 KEEP_BEST_LIMIT = 1000  # copies moved to the Review Bin by one "keep best" run
@@ -588,6 +589,63 @@ def attach_ratings(con: sqlite3.Connection, items: list[dict]) -> list[dict]:
     return items
 
 
+def _search_word(con: sqlite3.Connection, word: str) -> str:
+    """The word as search_fts is asked for it. A word no photo holds whole is
+    taken as the beginning of one, so "pic" finds "picnic" while "cat" does not
+    also bring up "cathedral"."""
+    quoted = f'"{word}"'
+    if len(word) < 3 or not any(character.isalpha() for character in word):
+        return quoted
+    if con.execute("SELECT 1 FROM search_fts WHERE search_fts MATCH ? LIMIT 1", (quoted,)).fetchone():
+        return quoted
+    return quoted + "*"
+
+
+def _is_part_of_a_name(con: sqlite3.Connection, word: str) -> bool:
+    pattern = like_pattern(f" {word} ")
+    return con.execute(
+        """SELECT 1 FROM people WHERE ' ' || name || ' ' LIKE ? ESCAPE '\\'
+           UNION ALL SELECT 1 FROM person_aliases WHERE ' ' || alias || ' ' LIKE ? ESCAPE '\\' LIMIT 1""",
+        (pattern, pattern),
+    ).fetchone() is not None
+
+
+def _matching_photos(
+    con: sqlite3.Connection, where: str, values: list[object], words: list[str], phrase: str,
+) -> tuple[list[tuple[int, str]], str]:
+    """(id, capture date) of the photos passing ``where`` whose text holds every
+    word, or that show a person or group ``phrase`` names, and the full-text
+    expression used. Without words, every photo passing ``where``."""
+    if not words:
+        rows = con.execute(f"SELECT a.id, a.capture_date FROM assets a WHERE {where}", values)
+        return [(int(row[0]), row[1]) for row in rows], ""
+    match_expr = " AND ".join(_search_word(con, word) for word in words)
+    person_pattern = like_pattern(phrase)
+    ids_sql = f"""
+        SELECT a.id, a.capture_date FROM search_fts JOIN assets a ON a.id=search_fts.asset_id
+        WHERE search_fts MATCH ? AND {where}
+        UNION
+        SELECT a.id, a.capture_date FROM assets a
+        WHERE {where} AND EXISTS (
+            SELECT 1 FROM asset_people ap JOIN people p ON p.id=ap.person_id
+            LEFT JOIN person_aliases pa ON pa.person_id=p.id
+            WHERE ap.asset_id=a.id AND ap.state='confirmed'
+              AND (p.name LIKE ? ESCAPE '\\' OR pa.alias LIKE ? ESCAPE '\\')
+        )
+        UNION
+        SELECT a.id, a.capture_date FROM assets a
+        WHERE {where} AND EXISTS (
+            SELECT 1 FROM asset_people ap
+            JOIN person_group_members pgm ON pgm.person_id=ap.person_id
+            JOIN person_groups pg ON pg.id=pgm.group_id
+            WHERE ap.asset_id=a.id AND ap.state='confirmed'
+              AND pg.name LIKE ? ESCAPE '\\'
+        )
+    """
+    ids_values = [match_expr, *values, *values, person_pattern, person_pattern, *values, person_pattern]
+    return [(int(row[0]), row[1]) for row in con.execute(ids_sql, ids_values)], match_expr
+
+
 def search_everything_scope(
     con: sqlite3.Connection, base_where: str, base_values: list[object],
     tokens: list[str], query: str, sort: str, order: str, page_number: int,
@@ -596,8 +654,9 @@ def search_everything_scope(
     leading WHERE and applies only the non-search filters: review-bin state,
     selected date).
 
-    A photo can match two independent ways here: its indexed text/tags, or a
-    confirmed person's name/alias. FTS5 refuses to use MATCH at all -- not
+    A photo can match three independent ways here: its indexed text/tags, a
+    confirmed person's name/alias, or, when the search names a date, being taken
+    then and matching the other words. FTS5 refuses to use MATCH at all -- not
     even to just list ids, let alone rank them -- once it sits inside an OR
     with anything else in the same WHERE clause. The previous version of
     this query did exactly that (`search_fts MATCH ? OR EXISTS(...)`), which
@@ -607,31 +666,26 @@ def search_everything_scope(
     with UNION sidesteps the restriction entirely, and as a side benefit
     gives the FTS branch a real bm25 rank to sort by.
     """
-    match_expr = " AND ".join(f'"{token}"' for token in tokens)
-    person_pattern = like_pattern(query)
-    ids_sql = f"""
-        SELECT a.id, a.capture_date FROM search_fts JOIN assets a ON a.id=search_fts.asset_id
-        WHERE search_fts MATCH ? AND {base_where}
-        UNION
-        SELECT a.id, a.capture_date FROM assets a
-        WHERE {base_where} AND EXISTS (
-            SELECT 1 FROM asset_people ap JOIN people p ON p.id=ap.person_id
-            LEFT JOIN person_aliases pa ON pa.person_id=p.id
-            WHERE ap.asset_id=a.id AND ap.state='confirmed'
-              AND (p.name LIKE ? ESCAPE '\\' OR pa.alias LIKE ? ESCAPE '\\')
-        )
-        UNION
-        SELECT a.id, a.capture_date FROM assets a
-        WHERE {base_where} AND EXISTS (
-            SELECT 1 FROM asset_people ap
-            JOIN person_group_members pgm ON pgm.person_id=ap.person_id
-            JOIN person_groups pg ON pg.id=pgm.group_id
-            WHERE ap.asset_id=a.id AND ap.state='confirmed'
-              AND pg.name LIKE ? ESCAPE '\\'
-        )
-    """
-    ids_values = [match_expr, *base_values, *base_values, person_pattern, person_pattern, *base_values, person_pattern]
-    matches = [(int(row[0]), row[1]) for row in con.execute(ids_sql, ids_values)]
+    # Punctuation standing alone matches no photo, so it is not asked for.
+    words = [token for token in tokens if SEARCHABLE_RE.search(token)]
+    if not words:
+        return [], 0
+    found_dates: dict[int, str] = {}
+    expressions: list[str] = []
+    searches = [(base_where, base_values, words, query)]
+    named = search_date(words)
+    # A month on its own that is also someone's name means the person.
+    if named and not (named.month and not (named.year or named.day) and any(
+            _is_part_of_a_name(con, word) for word in set(words) - set(named.words))):
+        date_clauses, date_values = named.clauses()
+        searches.append((" AND ".join([base_where, *date_clauses]), [*base_values, *date_values],
+                         list(named.words), " ".join(named.words)))
+    for where, values, wanted, phrase in searches:
+        matched, expression = _matching_photos(con, where, values, wanted, phrase)
+        found_dates.update(matched)
+        if expression:
+            expressions.append(expression)
+    matches = list(found_dates.items())
     total = len(matches)
     if not matches:
         return [], 0
@@ -650,20 +704,21 @@ def search_everything_scope(
         ).fetchall()
         return [dict(row) for row in rows], total
 
-    dates_by_id = dict(matches)
     scores: dict[int, float] = {}
-    for asset_id, rank in con.execute(
-        "SELECT search_fts.asset_id, search_fts.rank FROM search_fts "
-        "WHERE search_fts MATCH ? AND search_fts.asset_id IN (SELECT id FROM _match_ids)",
-        [match_expr],
-    ):
-        scores[int(asset_id)] = float(rank)
-    # Best FTS matches first; ids that matched only via the person-name
-    # clause (no FTS hit at all) fall back to newest-first.
-    ranked_ids = sorted((aid for aid in dates_by_id if aid in scores), key=scores.__getitem__)
+    # The whole search comes first, so its rank is the one a photo keeps.
+    for expression in expressions:
+        for asset_id, rank in con.execute(
+            "SELECT search_fts.asset_id, search_fts.rank FROM search_fts "
+            "WHERE search_fts MATCH ? AND search_fts.asset_id IN (SELECT id FROM _match_ids)",
+            [expression],
+        ):
+            scores.setdefault(int(asset_id), float(rank))
+    # Best FTS matches first; ids with no FTS hit at all (a person's name or a
+    # date alone) fall back to newest-first.
+    ranked_ids = sorted((aid for aid in found_dates if aid in scores), key=scores.__getitem__)
     unranked_ids = sorted(
-        (aid for aid in dates_by_id if aid not in scores),
-        key=lambda aid: dates_by_id[aid] or "",
+        (aid for aid in found_dates if aid not in scores),
+        key=lambda aid: found_dates[aid] or "",
         reverse=True,
     )
     page_ids = (ranked_ids + unranked_ids)[(page_number - 1) * PAGE_SIZE: page_number * PAGE_SIZE]
@@ -1191,6 +1246,9 @@ def is_same_origin_request(origin: str | None, host: str | None, fetch_site: str
 
 
 MEDIA_CONTENT_SECURITY_POLICY = "default-src 'none'; sandbox"
+# Pictures are asked for by number and every library numbers from 1, so a browser
+# may keep one but has to ask each time whether it is still what that number means.
+PICTURE_CACHE_CONTROL = "private, no-cache"
 # How much of a refused request's body is taken in, and for how long, before
 # the connection is closed anyway.
 REFUSED_BODY_LIMIT = 16 * 1024 * 1024
@@ -1215,6 +1273,14 @@ def thumbnail_bucket(requested: int) -> int | None:
     """The smallest stored thumbnail size that is at least `requested`, or None
     when the picture is wanted larger than any thumbnail."""
     return next((size for size in THUMBNAIL_SIZES if requested <= size), None)
+
+
+def picture_etag(source: Path, variant: str) -> str:
+    """Names the picture made from `source` as the file is now, so it differs
+    for another file and for the same file after a change."""
+    stat = source.stat()
+    key = f"{source}|{stat.st_mtime_ns}|{stat.st_size}|{variant}"
+    return f'"{hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:32]}"'
 
 
 def thumbnail_cache_file(source: Path, bucket: int) -> Path:
@@ -2240,11 +2306,14 @@ class SearchHandler(BaseHTTPRequestHandler):
     def db(self):
         return connect(self.db_path)
 
-    def send_bytes(self, data: bytes, content_type: str, status: int = 200, cache: str = "no-store", media: bool = False):
+    def send_bytes(self, data: bytes, content_type: str, status: int = 200, cache: str = "no-store", media: bool = False,
+                   etag: str = ""):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", cache)
+        if etag:
+            self.send_header("ETag", etag)
         if media:
             self.send_media_headers()
             self.end_headers()
@@ -2273,6 +2342,18 @@ class SearchHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", MEDIA_CONTENT_SECURITY_POLICY)
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+
+    def send_if_held(self, etag: str) -> bool:
+        """Answer "not modified" when the browser already has this picture."""
+        held = {value.strip() for value in self.headers.get("If-None-Match", "").split(",")}
+        if etag not in held:
+            return False
+        self.send_response(304)
+        self.send_header("Cache-Control", PICTURE_CACHE_CONTROL)
+        self.send_header("ETag", etag)
+        self.send_media_headers()
+        self.end_headers()
+        return True
 
     def send_html(self, body: str, status: int = 200):
         self.send_bytes(body.encode("utf-8"), "text/html; charset=utf-8", status)
@@ -3018,8 +3099,8 @@ class SearchHandler(BaseHTTPRequestHandler):
 <h3>Search scopes</h3>
 <p>The buttons under the search box choose where a search looks: <strong>Everything</strong> (default), <strong>Photo contents</strong>, <strong>Folder &amp; event</strong> and <strong>Meaning (AI)</strong>. The <strong>Special views</strong> menu next to them opens People, Exact duplicates, Similar photos and Needs tags. <strong>Sort</strong> is at the right of the same row. Choosing a button, a special view or a sort order applies it straight away; type in the search box and choose <strong>Search</strong> (or press Enter) to search for words.</p>
 <ul>
-<li><strong>Everything</strong> (default) &mdash; searches all sources combined</li>
-<li><strong>Photo contents</strong> &mdash; subjects, objects, people, and OCR text</li>
+<li><strong>Everything</strong> (default) &mdash; searches all sources combined, and the date a photo was taken. A month (&ldquo;June&rdquo;), a year (&ldquo;2025&rdquo;), a month and year (&ldquo;June 2025&rdquo;, &ldquo;2025-06&rdquo;) or a day (&ldquo;4th of July&rdquo;) finds photos taken then, along with any photo whose text holds those words, and can be combined with other words (&ldquo;picnic June 2025&rdquo;). A month that is also someone&rsquo;s name finds that person unless a day or year is given with it. A word of three or more characters that no photo holds whole is matched as the beginning of a word, so &ldquo;pic&rdquo; finds &ldquo;picnic&rdquo;.</li>
+<li><strong>Photo contents</strong> &mdash; subjects, tags (including automatic tags), people, and OCR text</li>
 <li><strong>Folder &amp; event</strong> &mdash; folder-derived tags</li>
 <li><strong>People</strong> &mdash; browse and filter by recognized people (shows a card grid)</li>
 <li><strong>Meaning (AI)</strong> &mdash; semantic search with natural language (requires meaning search)</li>
@@ -3896,7 +3977,8 @@ class SearchHandler(BaseHTTPRequestHandler):
                 clauses.append("(a.filename LIKE ? ESCAPE '\\' OR a.folder LIKE ? ESCAPE '\\')")
                 values.extend([pattern, pattern])
         elif tokens and scope not in {"all", "people", "semantic", "duplicates", "similar"}:
-            sources = "('subject','asset_rule','embedded_xmp','embedded_people','person')" if scope == "image" else "('folder_rule')"
+            sources = ("('subject','asset_rule','embedded_xmp','embedded_people','person','semantic_auto')"
+                       if scope == "image" else "('folder_rule')")
             for token in tokens:
                 pattern = like_pattern(token)
                 tag_clause = f"""EXISTS (
@@ -7317,9 +7399,12 @@ class SearchHandler(BaseHTTPRequestHandler):
             return self.send_error(403)
         if not path.is_file():
             return self.send_error(404)
+        left, top, right, bottom = row["box_left"], row["box_top"], row["box_right"], row["box_bottom"]
+        etag = picture_etag(path, f"face{size}:{left},{top},{right},{bottom}")
+        if self.send_if_held(etag):
+            return
         try:
             with Image.open(path) as image:
-                left, top, right, bottom = row["box_left"], row["box_top"], row["box_right"], row["box_bottom"]
                 if image.format == "JPEG":
                     # A JPEG can be decoded at 1/2, 1/4 or 1/8 scale. Ask for no less than the
                     # padded face needs to fill `size`, so the thumbnail is never upscaled.
@@ -7345,14 +7430,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                 cropped.save(buffer, format="JPEG", quality=85)
         except Exception:
             return self.send_error(404)
-        data = buffer.getvalue()
-        self.send_response(200)
-        self.send_header("Content-Type", "image/jpeg")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "private, max-age=86400")
-        self.send_media_headers()
-        self.end_headers()
-        self.wfile.write(data)
+        self.send_bytes(buffer.getvalue(), "image/jpeg", cache=PICTURE_CACHE_CONTROL, media=True, etag=etag)
 
     def name_face(self, body):
         """Attach a name directly to one detected face -- the missing link
@@ -9947,6 +10025,9 @@ class SearchHandler(BaseHTTPRequestHandler):
         is_video = path.suffix.lower() in VIDEO_EXTENSIONS
         if bucket is None or not (is_video or path.suffix.lower() in IMAGE_EXTENSIONS):
             return self.serve_media(params)
+        etag = picture_etag(path, f"thumb{bucket}")
+        if self.send_if_held(etag):
+            return
         try:
             cached = thumbnail_cache_file(path, bucket)
             try:
@@ -9958,7 +10039,7 @@ class SearchHandler(BaseHTTPRequestHandler):
             if is_video:
                 return self.send_error(404)
             return self.serve_media(params)
-        self.send_bytes(data, "image/jpeg", cache="private, max-age=3600", media=True)
+        self.send_bytes(data, "image/jpeg", cache=PICTURE_CACHE_CONTROL, media=True, etag=etag)
 
     def keep_thumbnail(self, cached: Path, data: bytes):
         """Store a thumbnail; a full or unwritable disk only means it is made again."""
@@ -9989,6 +10070,9 @@ class SearchHandler(BaseHTTPRequestHandler):
         try: path.relative_to(self.library_root)
         except ValueError: return self.send_error(403)
         if not path.is_file(): return self.send_error(404)
+        etag = picture_etag(path, "media")
+        if self.send_if_held(etag):
+            return
         if path.suffix.lower() in (".heic", ".heif"):
             try:
                 with Image.open(path) as image:
@@ -9998,11 +10082,10 @@ class SearchHandler(BaseHTTPRequestHandler):
             except Exception:
                 return self.send_error(500)
             data = buffer.getvalue()
-            self.send_response(200); self.send_header("Content-Type", "image/jpeg"); self.send_header("Content-Length", str(len(data))); self.send_header("Cache-Control", "private, max-age=3600"); self.send_media_headers(); self.end_headers()
-            self.wfile.write(data)
+            self.send_bytes(data, "image/jpeg", cache=PICTURE_CACHE_CONTROL, media=True, etag=etag)
             return
         content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-        self.send_response(200); self.send_header("Content-Type", content_type); self.send_header("Content-Length", str(path.stat().st_size)); self.send_header("Cache-Control", "private, max-age=3600"); self.send_media_headers(); self.end_headers()
+        self.send_response(200); self.send_header("Content-Type", content_type); self.send_header("Content-Length", str(path.stat().st_size)); self.send_header("Cache-Control", PICTURE_CACHE_CONTROL); self.send_header("ETag", etag); self.send_media_headers(); self.end_headers()
         with path.open("rb") as stream:
             while chunk := stream.read(1024 * 1024): self.wfile.write(chunk)
 

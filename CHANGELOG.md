@@ -6,6 +6,15 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.61.0 — 2026-11-29
+
+- Automatic tags could be searched as soon as they were added. Each library's search index was rebuilt once so that automatic tags added earlier were included.
+- **Photo contents** searches matched automatic tags.
+- **Everything** searches found photos by the date they were taken: a month, a year, a month and year, or a day.
+- **Everything** searches matched a word of three or more characters to the start of a longer word when no photo held it whole.
+- A hyphen or other punctuation typed on its own no longer stopped a search from finding anything.
+- Pictures saved by the browser were checked before being shown again, so that switching libraries no longer showed another library's pictures.
+
 ## 1.60.0 — 2026-11-29
 
 - The photo list gained a heading above each folder's photos when sorted by newest or oldest. Clicking a heading showed only that folder.

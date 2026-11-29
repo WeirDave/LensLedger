@@ -177,9 +177,9 @@ The home page is the main photo browser with a search toolbar and scrollable fil
 
 Use the scope selector next to the search box to choose what to search:
 
-- **Everything** (default) — searches all of the below combined
-- **Visible image tags** — matches subjects, objects, people, and OCR text
-- **Day/event context** — matches folder-derived tags
+- **Everything** (default) — searches all of the below combined, and the date a photo was taken. A month ("June"), a year ("2025"), a month and year ("June 2025", "2025-06") or a day ("4th of July") finds photos taken then, along with any photo whose text holds those words, and can be combined with other words ("picnic June 2025"). A month that is also someone's name finds that person unless a day or year is given with it. A word of three or more characters that no photo holds whole is matched as the beginning of a word, so "pic" finds "picnic".
+- **Photo contents** — matches subjects, tags (including automatic tags), people, and OCR text
+- **Folder & event** — matches folder-derived tags
 - **People** — browse and filter by recognized people (shows a card grid)
 - **Meaning** — semantic search with natural language queries (requires meaning search setup)
 - **Exact duplicates** — photos stored more than once, byte for byte. Each set of copies sits together in the filmstrip, with the likely original first (names marked as a copy, such as `IMG_0001 (copy).jpg`, go last). A bar separates one set from the next, and each photo is labelled with its place in its set, such as "1 of 2". Type part of a folder or file name to narrow the sets. Ctrl+click the extra copies and choose **Trash selected** to move them to the review bin, or choose **Keep best copies** at the top of the page: it shows how many sets and how much space are involved, keeps the photo listed first in each set, and moves the other copies to the review bin, where each can be put back. Ratings, tags, subjects, notes and confirmed people on the other copies, and the tags their folders gave them, are copied onto the photo that stays. The sets are remembered between visits and only recalculated when the library changes. Also reachable from the menu as **Duplicate photos**.
