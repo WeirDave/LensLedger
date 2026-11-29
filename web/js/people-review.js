@@ -322,13 +322,9 @@ async function autoLearnOnEmpty() {
   $('globalProgress').textContent = 'Learning from confirmed faces…';
   try {
     const result = await api('/api/people/learn', {});
-    const autoCount = result.auto_confirmed || 0;
     const sugCount = result.suggestions || 0;
-    if (autoCount || sugCount) {
-      const parts = [];
-      if (sugCount) parts.push(sugCount.toLocaleString() + ' new suggestion' + (sugCount === 1 ? '' : 's'));
-      if (autoCount) parts.push(autoCount.toLocaleString() + ' auto-confirmed');
-      $('globalProgress').textContent = 'Found ' + parts.join(', ') + ' — loading…';
+    if (sugCount) {
+      $('globalProgress').textContent = 'Found ' + sugCount.toLocaleString() + ' new suggestion' + (sugCount === 1 ? '' : 's') + ' — loading…';
     }
     skipped.clear();
     history = [];

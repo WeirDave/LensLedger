@@ -90,14 +90,11 @@ async function autoLearn() {
   $('globalProgress').textContent = 'Learning from the faces you named…';
   try {
     const result = await api('/api/people/learn', {});
-    const autoCount = result.auto_confirmed ? (Array.isArray(result.auto_confirmed) ? result.auto_confirmed.length : result.auto_confirmed) : 0;
     const sugCount = result.suggestions || 0;
-    if (autoCount || sugCount) {
+    if (sugCount) {
       $('emptyHeading').textContent = 'Ready for review';
-      $('globalProgress').textContent = (autoCount ? autoCount + ' auto-confirmed' : '') + (autoCount && sugCount ? '; ' : '') + (sugCount ? sugCount + ' suggestion' + (sugCount === 1 ? '' : 's') + ' ready' : '');
-      $('emptyText').innerHTML = (sugCount
-        ? '<strong>' + sugCount + ' suggestion' + (sugCount === 1 ? '' : 's') + '</strong> ready for review based on the faces you named.'
-        : 'All strong matches were confirmed automatically.') + (autoCount ? '<br>' + autoCount + ' near-certain match' + (autoCount === 1 ? ' was' : 'es were') + ' confirmed automatically.' : '');
+      $('globalProgress').textContent = sugCount + ' suggestion' + (sugCount === 1 ? '' : 's') + ' ready';
+      $('emptyText').innerHTML = '<strong>' + sugCount + ' suggestion' + (sugCount === 1 ? '' : 's') + '</strong> ready for review based on the faces you named.';
       const link = document.createElement('a');
       link.className = 'button';
       link.href = '/people/review';
@@ -155,8 +152,8 @@ function showDoneStatus(name, moreData) {
   banner.innerHTML = '<div class="match-group-head"><strong></strong><span class="match-count"></span></div>'
     + '<div class="match-status"></div>';
   banner.querySelector('strong').textContent = name;
-  if (moreData && moreData.auto_confirmed) {
-    banner.querySelector('.match-count').textContent = moreData.auto_confirmed + ' auto-confirmed';
+  if (moreData && moreData.confirmed) {
+    banner.querySelector('.match-count').textContent = moreData.confirmed + ' confirmed';
   }
   banner.querySelector('.match-status').textContent = 'No more matches.';
   $('matchGroups').prepend(banner);
@@ -196,7 +193,6 @@ function showWaiting(status, name) {
 }
 
 function addMatchGroup(name, personId, matches, moreData) {
-  const autoCount = moreData ? moreData.auto_confirmed : 0;
   const confirmedCount = moreData ? moreData.confirmed_count : 0;
   const totalRemaining = moreData ? moreData.total_remaining : 0;
   const accuracyPct = moreData ? moreData.accuracy_pct : -1;
@@ -219,7 +215,6 @@ function addMatchGroup(name, personId, matches, moreData) {
     + '<div class="match-thumbs"></div><div class="match-status"></div>';
   group.querySelector('strong').textContent = 'Also looks like ' + name;
   const countParts = [matches.length + ' to review'];
-  if (autoCount) countParts.unshift(autoCount + ' auto-confirmed');
   if (confirmedCount >= 10 && accuracyPct === 100) {
     countParts.push('ready to confirm all');
   } else if (confirmedCount > 0) {
@@ -240,12 +235,19 @@ function addMatchGroup(name, personId, matches, moreData) {
     group.querySelector('.match-group-head').insertBefore(confirmRemBtn, group.querySelector('.confirm-all'));
     group.querySelector('.confirm-all').hidden = true;
     confirmRemBtn.onclick = async () => {
+      if (!await askConfirm('Confirm without looking?', [
+        'The ticked faces and every other close match will be confirmed as ' + name + ', including ones not shown here. Unticked faces are left out.',
+        'Close matches so far: ' + totalRemaining.toLocaleString() + '. More may be found along the way.',
+        'The name is added to those photos, and written into the photo files if “Write changes to photos automatically” is on.'], 'Confirm them', false)) return;
       group.querySelectorAll('button').forEach(b => b.disabled = true);
       const status = group.querySelector('.match-status');
       status.textContent = `Confirming all remaining matches for ${name}…`;
       try {
         const allItems = [...group.querySelector('.match-thumbs').querySelectorAll('.match-item')];
         const checkedIds = allItems.filter(t => t.querySelector('input').checked).map(t => Number(t.dataset.faceId));
+        // Set unticked faces aside first, or the server would confirm them too.
+        const unticked = allItems.filter(t => !t.querySelector('input').checked).map(t => Number(t.dataset.faceId));
+        if (unticked.length) await api('/api/faces/skip', { face_ids: unticked });
         if (checkedIds.length) {
           await apiRetry('/api/faces/name-batch',
             { person_id: personId, face_ids: checkedIds },
@@ -291,13 +293,13 @@ function addMatchGroup(name, personId, matches, moreData) {
             if (more.matches && more.matches.length) {
               addMatchGroup(name, personId, more.matches, more);
             } else {
-              showDoneStatus(name, { auto_confirmed: totalConfirmed + checkedIds.length });
+              showDoneStatus(name, { confirmed: totalConfirmed + checkedIds.length });
             }
           } catch (_) {
-            showDoneStatus(name, { auto_confirmed: totalConfirmed + checkedIds.length });
+            showDoneStatus(name, { confirmed: totalConfirmed + checkedIds.length });
           }
         } else {
-          showDoneStatus(name, { auto_confirmed: totalConfirmed + checkedIds.length });
+          showDoneStatus(name, { confirmed: totalConfirmed + checkedIds.length });
         }
         refill();
       } catch (error) {
@@ -395,16 +397,13 @@ function addMatchGroup(name, personId, matches, moreData) {
       showBusy(status, `${result.confirmed || checkedIds.length} confirmed. Looking for more…`);
       try {
         const more = await api('/api/faces/find-more', { person_id: personId, exclude_face_ids: skipped });
-        const auto = more.auto_confirmed || 0;
-        remaining = Math.max(0, remaining - auto);
-        updateProgress();
         group.remove();
         if (skipped.length) { try { await api('/api/faces/skip', { face_ids: skipped }); } catch (_) {} }
         skipped.forEach(id => pending.delete(id));
         if (more.matches && more.matches.length) {
           addMatchGroup(name, personId, more.matches, more);
         } else {
-          showDoneStatus(name, more);
+          showDoneStatus(name, { confirmed: result.confirmed || checkedIds.length });
           updateProgress();
         }
         refill();

@@ -246,11 +246,11 @@ class WrongMatchRateTests(unittest.TestCase):
 
     def test_the_current_cutoffs_marked_come_from_the_values_the_app_uses(self):
         from face_learning import (
-            AUTO_CONFIRM_THRESHOLD, BULK_CONFIRM_SIMILARITY, FIND_MORE_AUTO_CONFIRM_SIMILARITY, REVIEW_SIMILARITY,
+            BULK_CONFIRM_SIMILARITY, REVIEW_SIMILARITY, SUGGESTION_THRESHOLD,
         )
         from face_threshold_report import CURRENT_CUTOFFS, CUTOFFS
 
-        for value in (REVIEW_SIMILARITY, BULK_CONFIRM_SIMILARITY, FIND_MORE_AUTO_CONFIRM_SIMILARITY, AUTO_CONFIRM_THRESHOLD):
+        for value in (REVIEW_SIMILARITY, BULK_CONFIRM_SIMILARITY, SUGGESTION_THRESHOLD):
             self.assertIn(value, CURRENT_CUTOFFS)
             self.assertIn(value, CUTOFFS, "every current cutoff has a row in the table")
 

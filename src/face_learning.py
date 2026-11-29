@@ -27,20 +27,10 @@ REVIEW_SIMILARITY = 0.60
 # Similarity at which "Confirm all remaining" confirms a face without anyone
 # looking at it. Stricter than REVIEW_SIMILARITY because nobody sees it first.
 BULK_CONFIRM_SIMILARITY = 0.72
-# A face this close to a person's profile is confirmed as part of "Confirm all"
-# before the person reviews the rest.
-FIND_MORE_AUTO_CONFIRM_SIMILARITY = 0.75
 MIN_PROFILE_FACES = 2
 PROFILE_FACE_THRESHOLD = 0.66
 SUGGESTION_THRESHOLD = 0.70
 SUGGESTION_MARGIN = 0.02
-# A match this confident, with this wide a gap over the runner-up, is safe to
-# confirm immediately instead of waiting on a human decision: the reviewer
-# can still reject it afterward exactly like any other confirmed match, so
-# the cost of a rare wrong auto-confirm is the same one-click correction as
-# today, not a silent, unreviewable mistake.
-AUTO_CONFIRM_THRESHOLD = 0.90
-AUTO_CONFIRM_MARGIN = 0.08
 # Profile centroids are more stable than individual photo embeddings. A score
 # above this level is strong evidence that two labels learned the same person;
 # quarantine both instead of spreading a likely naming mistake.
@@ -221,7 +211,6 @@ def learn(db_path: Path, *, apply: bool = True) -> dict[str, object]:
             )
         }
         proposals: dict[tuple[int, int], tuple[float, int]] = {}
-        auto_confirms: dict[tuple[int, int], tuple[float, int]] = {}
         # Faces are only ever compared with profiles of their own embedding
         # size; a prefix comparison across sizes is meaningless.
         dimension = len(eligible_profiles[0].centroid) if eligible_profiles else 0
@@ -237,18 +226,13 @@ def learn(db_path: Path, *, apply: bool = True) -> dict[str, object]:
             key = (face.asset_id, best_profile.person_id)
             if key in existing:
                 continue
-            if best_score >= AUTO_CONFIRM_THRESHOLD and margin >= AUTO_CONFIRM_MARGIN:
-                previous = auto_confirms.get(key)
-                if previous is None or best_score > previous[0]:
-                    auto_confirms[key] = (best_score, face.id)
-                continue
+            # However close, a match is only ever suggested: a person decides.
             if best_score < SUGGESTION_THRESHOLD or margin < SUGGESTION_MARGIN:
                 continue
             previous = proposals.get(key)
             if previous is None or best_score > previous[0]:
                 proposals[key] = (best_score, face.id)
 
-        auto_confirmed_details: list[dict[str, object]] = []
         if apply:
             con.execute("DELETE FROM person_face_profiles")
             for profile in profiles:
@@ -274,22 +258,6 @@ def learn(db_path: Path, *, apply: bool = True) -> dict[str, object]:
                     (asset_id, person_id, score, face_id, utc_now()),
                 )
                 con.execute("UPDATE face_embeddings SET person_id=? WHERE id=?", (person_id, face_id))
-            for (asset_id, person_id), (score, face_id) in auto_confirms.items():
-                con.execute(
-                    """INSERT INTO asset_people(asset_id,person_id,state,confidence,face_id,source,updated_at)
-                       VALUES (?,?,'confirmed',?,?,'learned_face_auto',?)
-                       ON CONFLICT(asset_id,person_id) DO UPDATE SET
-                           state='confirmed',confidence=excluded.confidence,face_id=excluded.face_id,
-                           source='learned_face_auto',updated_at=excluded.updated_at""",
-                    (asset_id, person_id, score, face_id, utc_now()),
-                )
-                con.execute("UPDATE face_embeddings SET person_id=? WHERE id=?", (person_id, face_id))
-                sync_person_tags(con, asset_id)
-                rebuild_search_row(con, asset_id)
-                auto_confirmed_details.append({
-                    "asset_id": asset_id, "person_id": person_id,
-                    "name": names.get(person_id, ""), "confidence": round(score, 4),
-                })
 
         profile_summary = [
             {"person_id": profile.person_id, "name": profile.name,
@@ -324,7 +292,6 @@ def learn(db_path: Path, *, apply: bool = True) -> dict[str, object]:
             "suggestions_by_person": dict(sorted(suggestion_counts.items())),
             "proposal_samples": proposal_samples,
             "profile_summary": profile_summary,
-            "auto_confirmed": auto_confirmed_details,
             "applied": apply,
         }
 

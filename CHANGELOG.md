@@ -6,6 +6,11 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.64.0 — 2026-11-29
+
+- No face match was confirmed, tagged or written into a photo without having been shown first; very close matches appeared under **Also looks like** or on People review.
+- **Confirm all remaining** asked before confirming matches it did not show, and left out unticked faces.
+
 ## 1.63.1 — 2026-11-29
 
 - **Exact duplicates** opened without reading files, which a finished library scan did ahead of time.

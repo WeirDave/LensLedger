@@ -1874,26 +1874,26 @@ class ServerWorkflowTests(unittest.TestCase):
         self.assertGreater(card["similar_count"], 0)
         self.assertEqual(len(result["matches"]), card["similar_count"])
 
-    def test_find_more_reviews_down_to_the_review_similarity_but_auto_confirms_only_above_the_strict_one(self):
-        # Ten faces at 0 degrees are the person. cos 10 = 0.98 (auto-confirmed, >= 0.75),
-        # cos 43 = 0.73 (>= 0.72), cos 45 = 0.71 (review only), cos 55 = 0.57 (not offered).
+    def test_find_more_offers_every_match_for_review_and_confirms_none(self):
+        # Ten faces at 0 degrees are the person. cos 10 = 0.98 (very close),
+        # cos 43 = 0.73 (>= 0.72), cos 45 = 0.71 (lower), cos 55 = 0.57 (not offered).
         ids = self._add_unnamed_faces([0] * 10 + [10, 43, 45, 55])
         person_id = self._name_faces(ids[:10])
         auto, near, nearer, far = ids[10], ids[11], ids[12], ids[13]
 
         more = self.json_response(self.post("/api/faces/find-more", {"person_id": person_id}))
-        self.assertEqual(more["auto_confirmed"], 1)
-        self.assertEqual([m["face_id"] for m in more["matches"]], [near, nearer], "highest score first, 0.57 left out")
-        self.assertEqual([m["lower"] for m in more["matches"]], [False, True])
-        self.assertEqual(more["total_remaining"], 1, "only what 'Confirm all remaining' will confirm is counted")
+        self.assertNotIn("auto_confirmed", more)
+        self.assertEqual([m["face_id"] for m in more["matches"]], [auto, near, nearer],
+                         "highest score first, 0.57 left out")
+        self.assertEqual([m["lower"] for m in more["matches"]], [False, False, True])
+        self.assertEqual(more["total_remaining"], 2, "only what 'Confirm all remaining' will confirm is counted")
         con = sqlite3.connect(self.database)
         owner = dict(con.execute(
             "SELECT id, person_id FROM face_embeddings WHERE id IN (?,?,?,?)", (auto, near, nearer, far)
         ).fetchall())
         con.close()
-        self.assertEqual(owner[auto], person_id, "a face at 0.75 or above is confirmed by find-more")
-        for face_id in (near, nearer, far):
-            self.assertIsNone(owner[face_id], "a face in the review band stays unconfirmed until someone looks")
+        for face_id in (auto, near, nearer, far):
+            self.assertIsNone(owner[face_id], "no face is confirmed until someone looks")
 
     def test_confirm_all_remaining_still_stops_at_the_strict_similarity(self):
         ids = self._add_unnamed_faces([0] * 10 + [45])  # cos 45 = 0.71: in the review band, below 0.72
@@ -2823,58 +2823,15 @@ class ServerWorkflowTests(unittest.TestCase):
             lock.rollback()
             lock.close()
 
-    def test_learn_people_publishes_auto_confirmed_matches_to_the_jpeg(self):
-        # face_learning.learn() writes near-certain matches straight to
-        # 'confirmed' (see AUTO_CONFIRM_THRESHOLD); this exercises the
-        # photo_search.py side of that: does /api/people/learn actually
-        # publish those to the JPEG's real XMP metadata, same as a human
-        # confirming would, with a genuine safety backup.
-        from photo_index import utc_now
-
-        con = sqlite3.connect(self.database)
-        person_id = int(con.execute(
-            "INSERT INTO people(name) VALUES ('Auto Confirmed Person')"
-        ).lastrowid)
-        con.execute(
-            """INSERT INTO asset_people(asset_id,person_id,state,confidence,source,updated_at)
-               VALUES (?,?,'confirmed',0.95,'learned_face_auto',?)""",
-            (self.asset_id, person_id, utc_now()),
-        )
-        con.commit()
-        con.close()
-
-        fake_learn_result = {
-            "profiles": 1, "eligible_profiles": 1, "suggestions": 0,
-            "auto_confirmed": [{
-                "asset_id": self.asset_id, "person_id": person_id,
-                "name": "Auto Confirmed Person", "confidence": 0.95,
-            }],
-        }
+    def test_learn_people_writes_nothing_because_it_only_suggests(self):
+        fake_learn_result = {"profiles": 1, "eligible_profiles": 1, "suggestions": 3}
         with patch.object(self.photo_search, "learn_faces", return_value=fake_learn_result):
             result = self.json_response(self.post("/api/people/learn", {}))
 
         self.assertTrue(result["ok"])
-        self.assertEqual(result["auto_confirmed"], 1)
-
-        self.assertEqual(self.queued_photos(), [self.asset_id])
-        self.save_publish_settings(keep_write_copies=True)
-        self.assertEqual(self.photo_search.SearchHandler.auto_write_step(now=time.time() + 60), 0.05)
-
-        con = sqlite3.connect(self.database)
-        con.row_factory = sqlite3.Row
-        publication = con.execute(
-            "SELECT backup_path FROM metadata_publications WHERE asset_id=?", (self.asset_id,)
-        ).fetchone()
-        con.close()
-        self.assertIsNotNone(publication)
-        self.assertTrue(Path(publication["backup_path"]).is_file())
-        written = self.photo_search._exiftool_values(self.photo)
-        self.assertIn("Auto Confirmed Person", self.photo_search.SearchHandler._metadata_values(
-            written.get("XMP-iptcExt:PersonInImage")))
-
-        detail = self.json_response(self.get(f"/api/asset?id={self.asset_id}"))
-        self.assertTrue(detail["can_restore_publish"])
-        self.assertIn("Auto Confirmed Person", [p["name"] for p in detail["confirmed_people"]])
+        self.assertEqual(result["suggestions"], 3)
+        self.assertNotIn("auto_confirmed", result)
+        self.assertEqual(self.queued_photos(), [])
 
     def test_near_filter_shows_only_photos_at_that_rounded_location(self):
         from photo_index import scan_library

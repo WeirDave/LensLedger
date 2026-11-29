@@ -61,7 +61,7 @@ OCR engine, so both need Windows.
 - A safety copy before every write and a check that the picture is unchanged
 - Reversible review bin and people-review history
 - Automatic database backups that can be restored from Settings
-- Local face profiles; only very close face matches are confirmed without being shown
+- Local face profiles; no face match is confirmed until it has been shown
 - Exact face boxes during People review when coordinates are available
 - Per-person confirmed, pending-review, and exact-face-location counts with a
   direct link into that person's review queue
@@ -279,8 +279,8 @@ model weights from their upstream host.
   **Write changes to photos automatically** is off.
 - Every write takes a safety copy and verifies that decoded pixels are unchanged.
 - Face matching and OCR run locally; no photo is uploaded by LensLedger.
-- Suggested identities are review-only until confirmed, apart from very close
-  face matches, which **Tag faces** confirms and reports.
+- Suggested identities are review-only until a person confirms them. **Confirm
+  all remaining** confirms matches without showing them, and asks first.
 
 ## Project layout
 

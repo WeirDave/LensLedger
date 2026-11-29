@@ -312,10 +312,10 @@ Faces marked **Unknown person** or **Not a person** leave the People page. To fi
 Match group headers show progress toward automatic confirmation:
 
 - **"5/10 confirmed — keep going"** — keep naming to build up the system's knowledge
-- **"ready to confirm all"** — 10+ confirmed with 100% accuracy; you can let the system handle the rest
+- **"ready to confirm all"** — 10+ confirmed with 100% accuracy; **Confirm all remaining** can confirm the other close matches in one step, and asks first
 - **"87% accuracy — review more to improve"** — accuracy below 100%, keep reviewing
 
-When a person reaches 10 confirmed faces with 100% accuracy, a **Confirm all remaining** button appears to let LensLedger handle the rest automatically.
+When a person reaches 10 confirmed faces with 100% accuracy, a **Confirm all remaining** button appears. It confirms the remaining close matches at once, after asking, because those faces are not shown. Otherwise no face match is confirmed until you have seen it.
 
 ### Managing people
 
@@ -395,7 +395,7 @@ The title comes from the photo's subject and the caption from the **Description*
 
 ### Automatic writing
 
-With **Write changes to photos automatically** on under **Settings > Metadata publishing**, which it is unless you turn it off, a change you make is written into the photo a few seconds after the last change to it: naming a face, adding or confirming a person, People review and its undo, renaming or merging people, adding, hiding or showing a tag, the subject, star ratings, keeping the best of a set of duplicates, and face matches confirmed automatically. Labels from photo tagging, text found in pictures and folder tags picked up by a scan wait for **Write outstanding tags**, as do changes made while the setting was off or before it existed.
+With **Write changes to photos automatically** on under **Settings > Metadata publishing**, which it is unless you turn it off, a change you make is written into the photo a few seconds after the last change to it: naming a face, adding or confirming a person, People review and its undo, renaming or merging people, adding, hiding or showing a tag, the subject, star ratings, and keeping the best of a set of duplicates. Labels from photo tagging, text found in pictures and folder tags picked up by a scan wait for **Write outstanding tags**, as do changes made while the setting was off or before it existed.
 
 - Changes are saved at once and photos are written one at a time in the background, so naming many faces does not hold up the page. Anything still waiting is written the next time LensLedger runs.
 - Writing waits while the photo folder is being scanned and while **Write outstanding tags** is running. It carries on during text recognition, meaning search and face detection.

@@ -5,7 +5,7 @@ Unlike face_locations.py (which recovers exact rectangles for embeddings
 that already exist), this module runs full face detection and embedding
 extraction from scratch for photos with no face_embeddings row at all. New
 embeddings feed directly into face_learning.learn()'s existing suggestion
-and auto-confirm pipeline -- nothing else needs to change to pick them up.
+pipeline -- nothing else needs to change to pick them up.
 """
 
 from __future__ import annotations

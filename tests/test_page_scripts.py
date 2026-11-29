@@ -114,6 +114,16 @@ class FacesStillWaitingAreNotReportedAsNone(unittest.TestCase):
         self.assertIn("refill();", confirm_remaining)
 
 
+class NoFaceIsConfirmedAgainstTheTicks(unittest.TestCase):
+    def test_confirm_all_remaining_asks_then_sets_unticked_faces_aside_first(self):
+        body = script("faces-review.js").split("confirmRemBtn.onclick")[1].split("const thumbs = group.querySelector")[0]
+        asked = body.index("await askConfirm(")
+        aside = body.index("/api/faces/skip")
+        confirmed = body.index("/api/faces/confirm-remaining")
+        self.assertLess(asked, aside)
+        self.assertLess(aside, confirmed)
+
+
 class SettingsAreSavedAsTheyChange(unittest.TestCase):
     def test_a_changed_control_saves_the_page(self):
         source = script("settings.js")
@@ -168,7 +178,7 @@ class TrashDoesNotDependOnBrowserDialogs(unittest.TestCase):
         self.assertIn("has not finished loading", body)
 
     def test_review_pages_trash_asks_inside_the_page(self):
-        for name, expected in (("faces-review.js", 2), ("people-review.js", 1)):
+        for name, expected in (("faces-review.js", 3), ("people-review.js", 1)):
             source = script(name)
             self.assertNotRegex(source, r"confirm\(\s*'Move ", name)
             self.assertEqual(len(re.findall(r"await askConfirm\(", source)), expected, name)

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Measure how well LensLedger's face-similarity cutoffs fit this library.
 
-LensLedger calls two faces "the same person" when their similarity is at
-least 0.72 (0.75 and 0.90 for automatic confirmation). Those cutoffs are set
+LensLedger offers look-alike faces from a similarity of 0.60, suggests a name
+from 0.70, and "Confirm all remaining" confirms from 0.72. Those cutoffs are set
 by hand. This reads the faces you have already named, measures how similar
 one person's faces really are compared with different people's, and prints
 what each possible cutoff would catch and what it would get wrong.
@@ -31,15 +31,13 @@ except ImportError:
     np = None
 
 from face_learning import (
-    AUTO_CONFIRM_THRESHOLD, BULK_CONFIRM_SIMILARITY, FIND_MORE_AUTO_CONFIRM_SIMILARITY, REVIEW_SIMILARITY,
-    SUGGESTION_THRESHOLD,
+    BULK_CONFIRM_SIMILARITY, REVIEW_SIMILARITY, SUGGESTION_THRESHOLD,
 )
 from face_math import EmbeddingSet, modal_dimension
 
-GRID = [round(0.30 + 0.05 * step, 2) for step in range(12)]
+GRID = [round(0.30 + 0.05 * step, 2) for step in range(13)]
 CURRENT_CUTOFFS = tuple(sorted({
     REVIEW_SIMILARITY, SUGGESTION_THRESHOLD, BULK_CONFIRM_SIMILARITY,
-    FIND_MORE_AUTO_CONFIRM_SIMILARITY, AUTO_CONFIRM_THRESHOLD,
 }))
 CUTOFFS = sorted({*GRID, *CURRENT_CUTOFFS})
 PERCENTILES = (5, 25, 50, 75, 95)
@@ -376,9 +374,9 @@ def render(report: dict) -> str:
         "- A good cutoff reaches most same-person pairs while matching almost no different-person pairs.",
         "- 'wrong face this close' is the stricter test: the share of faces that have SOME face of another",
         "  named person at or above that cutoff, so a match there could be wrong.",
-        "- Neither block of named faces is an unbiased sample. Faces LensLedger confirmed automatically were",
-        "  confirmed because they scored high, and even an early face is often named together with the faces",
-        "  that matched it, so real same-person scores are likely lower than shown.",
+        "- Neither block of named faces is an unbiased sample. Faces confirmed in bulk, or automatically by",
+        "  earlier versions, were confirmed because they scored high, and even an early face is often named",
+        "  together with the faces that matched it, so real same-person scores are likely lower than shown.",
         "- Only people you have named are measured. Strangers and look-alike relatives who are not named are",
         "  not in the wrong-person columns, so treat them as a floor for wrong matches, not a ceiling.",
         "- Current cutoffs: " + ", ".join(f"{c:.2f}" for c in CURRENT_CUTOFFS) + " (marked '<- current').",

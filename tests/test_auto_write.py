@@ -380,8 +380,8 @@ class WhatGetsQueuedAndWritten(AutoWriteTestCase):
 
         found = self.send("/api/faces/find-more", person_id=person_id, exclude_face_ids=[])
 
-        self.assertEqual(found["auto_confirmed"], 1)
-        self.assertEqual([row[0] for row in self.queue()], [other_id])
+        self.assertEqual([match["asset_id"] for match in found["matches"]], [other_id])
+        self.assertEqual(self.queue(), [], "nothing is written for a face nobody has confirmed")
 
     def test_publish_metadata_leaves_a_waiting_rating_to_be_written(self):
         self.send("/api/rating", ids=[self.asset_id], rating=4)

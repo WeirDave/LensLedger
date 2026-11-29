@@ -40,7 +40,7 @@ from app_paths import (
     backup_root, data_root, database_backup_root, review_bin_root, thumbnail_cache_root,
 )
 from face_learning import (
-    BULK_CONFIRM_SIMILARITY, FIND_MORE_AUTO_CONFIRM_SIMILARITY, REVIEW_SIMILARITY, SUGGESTION_THRESHOLD,
+    BULK_CONFIRM_SIMILARITY, REVIEW_SIMILARITY, SUGGESTION_THRESHOLD,
     decode_vector, dot, learn as learn_faces,
 )
 from face_math import EmbeddingSet, modal_dimension, numpy_available, ranked_groups
@@ -3316,7 +3316,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <p>As you confirm faces, the match group header tracks your progress toward a threshold where the system can take over:</p>
 <ul>
 <li><strong>&ldquo;5/10 confirmed &mdash; keep going&rdquo;</strong> &mdash; the system is still learning. Keep confirming batches.</li>
-<li><strong>&ldquo;ready to confirm all&rdquo;</strong> &mdash; you&rsquo;ve confirmed 10+ faces with 100% accuracy. The system knows this face well enough to handle the rest. Click <strong>Confirm all remaining</strong> and move on to the next person.</li>
+<li><strong>&ldquo;ready to confirm all&rdquo;</strong> &mdash; you&rsquo;ve confirmed 10+ faces with 100% accuracy. Click <strong>Confirm all remaining</strong> to confirm the other close matches in one step (it asks first), or keep reviewing them.</li>
 </ul>
 <p>If accuracy drops below 100% (the system made some wrong suggestions), you&rsquo;ll see the accuracy percentage instead. Keep reviewing to refine the model.</p>
 <h3>Recognition accuracy</h3>
@@ -3325,11 +3325,11 @@ class SearchHandler(BaseHTTPRequestHandler):
 <li><strong>Confirmed photos</strong> &mdash; how many photos of this person the system has identified in your library.</li>
 <li><strong>Accuracy</strong> &mdash; how often the system is correct when it suggests a face belongs to this person. Calculated from your review history: confirmed suggestions divided by total suggestions (confirmed + rejected + corrected).</li>
 </ul>
-<p><strong>How recognition works:</strong> when you name a face, LensLedger builds a mathematical model of that person&rsquo;s face (a &ldquo;centroid&rdquo; &mdash; the average of all confirmed face vectors). To identify an unknown face, the system compares it to every known person&rsquo;s centroid. If the similarity is above 75%, the match is auto-confirmed. Between 65% and 75%, it&rsquo;s shown to you for review. Below 65%, the system won&rsquo;t suggest a match.</p>
+<p><strong>How recognition works:</strong> when you name a face, LensLedger builds a mathematical model of that person&rsquo;s face (a &ldquo;centroid&rdquo; &mdash; the average of all confirmed face vectors). To identify an unknown face, the system compares it to every known person&rsquo;s centroid. No match is confirmed until you have seen it. On <strong>Tag faces</strong>, faces that look like the person you named are offered under <strong>Also looks like</strong>, closest first, with weaker matches outlined, and nothing changes until you choose <strong>Confirm all</strong>. Other likely matches wait on the People review page.</p>
 <p><strong>What accuracy means:</strong> a person at 100% accuracy means every suggestion the system made was correct &mdash; you never had to reject or correct a match. A lower accuracy (e.g. 87%) means the system occasionally suggests the wrong face for that person, likely because they resemble someone else in your library. Accuracy improves as you review more suggestions, because each confirmation refines the person&rsquo;s face model.</p>
 <p>Accuracy appears once you&rsquo;ve reviewed at least one suggestion for a person. If no suggestions have been reviewed yet, only the confirmed count is shown.</p>
 <h3>Confirm all remaining</h3>
-<p>When a person has at least 10 confirmed faces and 100% accuracy (every suggestion was correct), a <strong>Confirm all remaining</strong> button appears. This confirms every remaining match in a single click instead of reviewing 200 at a time. The system loops server-side: compute centroid, find matches, confirm, repeat until no new matches are found.</p>
+<p>When a person has at least 10 confirmed faces and 100% accuracy (every suggestion was correct), a <strong>Confirm all remaining</strong> button appears. This confirms every remaining close match at once instead of reviewing 200 at a time. It asks first, because these faces are confirmed without being shown. The system loops server-side: compute centroid, find matches, confirm, repeat until no new matches are found.</p>
 <h3>Managing people</h3>
 <p>From the People search scope on the home page:</p>
 <ul>
@@ -3412,7 +3412,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 </ol>
 <p>The title comes from the photo&rsquo;s subject and the caption from the <strong>Description</strong> box. A photo with no subject keeps a title that a camera or another program put in it. Emptying a caption shown in the <strong>Description</strong> box removes it from the photo; a caption from another program that the box did not show stays.</p>
 <h3>Automatic writing</h3>
-<p>With <a href="/settings#metadata-publishing">Write changes to photos automatically</a> on, which it is unless you turn it off, a change you make is written into the photo a few seconds after the last change to it: naming a face, adding or confirming a person, People review and its undo, renaming or merging people, adding, hiding or showing a tag, the subject, star ratings, keeping the best of a set of duplicates, and face matches confirmed automatically. Labels from photo tagging, text found in pictures and folder tags picked up by a scan wait for <strong>Write outstanding tags</strong>, as do changes made while the setting was off or before it existed.</p>
+<p>With <a href="/settings#metadata-publishing">Write changes to photos automatically</a> on, which it is unless you turn it off, a change you make is written into the photo a few seconds after the last change to it: naming a face, adding or confirming a person, People review and its undo, renaming or merging people, adding, hiding or showing a tag, the subject, star ratings, and keeping the best of a set of duplicates. Labels from photo tagging, text found in pictures and folder tags picked up by a scan wait for <strong>Write outstanding tags</strong>, as do changes made while the setting was off or before it existed.</p>
 <ul>
 <li>Changes are saved at once and photos are written one at a time in the background, so naming many faces does not hold up the page. Anything still waiting is written the next time LensLedger runs.</li>
 <li>Writing waits while the photo folder is being scanned and while <strong>Write outstanding tags</strong> is running. It carries on during text recognition, meaning search and face detection.</li>
@@ -7177,18 +7177,14 @@ class SearchHandler(BaseHTTPRequestHandler):
     def learn_people(self, body):
         console_log("[People] Learning from confirmed faces…")
         result = learn_faces(self.db_path, apply=True)
-        auto_count = len(result["auto_confirmed"])
         sug_count = result["suggestions"]
         console_log(f"[People] Built {result['profiles']} profile(s), "
-                    f"{sug_count} suggestion(s), {auto_count} auto-confirmed")
-        with self.db() as con:
-            self._queue_writes(con, [entry["asset_id"] for entry in result["auto_confirmed"]])
+                    f"{sug_count} suggestion(s) to review")
         self.send_json({
             "ok": True,
             "profiles": result["profiles"],
             "eligible_profiles": result["eligible_profiles"],
             "suggestions": sug_count,
-            "auto_confirmed": auto_count,
         })
 
     FACE_DISPOSITION_COLUMNS = {"not_a_person": "ignored_at", "unknown_person": "unknown_at"}
@@ -7793,15 +7789,12 @@ class SearchHandler(BaseHTTPRequestHandler):
 
     def find_more_faces(self, body):
         """After confirming a batch of 'Also looks like' matches, search for
-        more unidentified faces similar to this person.  High-confidence matches
-        (>=0.75) are auto-confirmed in the database without metadata publishing;
-        borderline matches (0.60 up to 0.75) are returned for manual review,
-        highest first.  total_remaining counts only those "Confirm all
-        remaining" would confirm without review (>=0.72), so the button's
-        count matches what it does."""
+        more unidentified faces similar to this person.  Every match from 0.60
+        up is returned to be looked at, closest first; none is confirmed here.
+        total_remaining counts only those "Confirm all remaining" would confirm
+        (>=0.72), so the button's count matches what it does."""
         person_id = int(body["person_id"])
         exclude_face_ids = set(int(fid) for fid in body.get("exclude_face_ids", []))
-        AUTO_CONFIRM_THRESHOLD = FIND_MORE_AUTO_CONFIRM_SIMILARITY
         SIMILAR_FACE_THRESHOLD = REVIEW_SIMILARITY
         with self.db() as con:
             person = con.execute("SELECT name FROM people WHERE id=?", (person_id,)).fetchone()
@@ -7816,7 +7809,7 @@ class SearchHandler(BaseHTTPRequestHandler):
             references = EmbeddingSet(ref_blobs, modal_dimension(ref_blobs))
             center = references.mean_direction()
             if not center:
-                self.send_json({"ok": True, "matches": [], "auto_confirmed": 0, "name": person["name"]})
+                self.send_json({"ok": True, "matches": [], "name": person["name"]})
                 return
             rows = con.execute(
                 """SELECT f.id AS face_id, f.asset_id, f.embedding_f32,
@@ -7829,40 +7822,15 @@ class SearchHandler(BaseHTTPRequestHandler):
                          AND f.box_right IS NOT NULL AND f.box_bottom IS NOT NULL
                    ORDER BY f.id DESC LIMIT 50000""",
             ).fetchall()
-            high = []
-            borderline = []
+            found = []
             candidates = EmbeddingSet([row["embedding_f32"] for row in rows], len(center))
             for index, score in zip(candidates.indexes, candidates.scores(center)):
                 row = rows[index]
                 if int(row["face_id"]) in exclude_face_ids:
                     continue
-                if score >= AUTO_CONFIRM_THRESHOLD:
-                    high.append((score, row))
-                elif score >= SIMILAR_FACE_THRESHOLD:
-                    borderline.append((score, row))
-            now = utc_now()
-            auto_confirmed = 0
-            for _score, row in high:
-                face_id = int(row["face_id"])
-                asset_id = int(row["asset_id"])
-                try:
-                    self.get_active_asset(con, asset_id)
-                except Exception:
-                    continue
-                con.execute(
-                    """INSERT INTO asset_people(asset_id,person_id,state,confidence,face_id,source,updated_at)
-                       VALUES (?,?,'confirmed',NULL,?,'manual_face',?)
-                       ON CONFLICT(asset_id,person_id) DO UPDATE SET
-                           state='confirmed',face_id=excluded.face_id,source='manual_face',
-                           updated_at=excluded.updated_at""",
-                    (asset_id, person_id, face_id, now),
-                )
-                con.execute("UPDATE face_embeddings SET person_id=? WHERE id=?", (person_id, face_id))
-                sync_person_tags(con, asset_id)
-                rebuild_search_row(con, asset_id)
-                self._queue_writes(con, [asset_id])
-                auto_confirmed += 1
-            borderline.sort(key=lambda item: item[0], reverse=True)
+                if score >= SIMILAR_FACE_THRESHOLD:
+                    found.append((score, row))
+            found.sort(key=lambda item: item[0], reverse=True)
             matches = [
                 {"face_id": int(row["face_id"]), "asset_id": int(row["asset_id"]),
                  "score": round(score, 4), "lower": score < BULK_CONFIRM_SIMILARITY,
@@ -7870,10 +7838,10 @@ class SearchHandler(BaseHTTPRequestHandler):
                  "box_right": row["box_right"], "box_bottom": row["box_bottom"],
                  "filename": row["filename"], "folder": row["folder"],
                  "capture_date": row["capture_date"]}
-                for score, row in borderline[:200]
+                for score, row in found[:200]
             ]
         n = len(references)
-        total_borderline = sum(1 for score, _row in borderline if score >= BULK_CONFIRM_SIMILARITY)
+        total_bulk = sum(1 for score, _row in found if score >= BULK_CONFIRM_SIMILARITY)
         with self.db() as con2:
             review_stats = con2.execute(
                 """SELECT COUNT(*) as total,
@@ -7884,12 +7852,12 @@ class SearchHandler(BaseHTTPRequestHandler):
         reviewed = int(review_stats["total"]) if review_stats["total"] else 0
         correct = int(review_stats["correct"]) if review_stats["correct"] else 0
         accuracy_pct = round(correct * 100 / reviewed) if reviewed else -1
-        console_log(f'[People] {auto_confirmed} auto-confirmed, {len(matches)} borderline for "{person["name"]}" (centroid from {n} confirmed, {reviewed} reviewed, {accuracy_pct}% accuracy)')
+        console_log(f'[People] {len(matches)} to look at for "{person["name"]}" (centroid from {n} confirmed, {reviewed} reviewed, {accuracy_pct}% accuracy)')
         self.send_json({
-            "ok": True, "matches": matches, "auto_confirmed": auto_confirmed,
+            "ok": True, "matches": matches,
             "name": person["name"], "confirmed_count": n,
             "accuracy_pct": accuracy_pct, "reviewed_count": reviewed,
-            "total_remaining": total_borderline,
+            "total_remaining": total_bulk,
         })
 
     def confirm_remaining_faces(self, body):
@@ -7980,7 +7948,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                 if rounds == 1:
                     first_round_count = round_confirmed
                 elif round_confirmed < max(first_round_count // 10, 10):
-                    console_log(f'[People] Centroid stable — stopping auto-confirm, remaining faces need human review')
+                    console_log('[People] Confirm-all stopping here; the remaining faces need to be looked at')
                     break
         console_log(f'[People] Confirm-all complete: {total_confirmed} confirmed for "{name}" in {rounds} round(s)')
         send_event({"done": True, "confirmed": total_confirmed, "rounds": rounds, "needs_review": rounds > 1})
@@ -8689,8 +8657,6 @@ class SearchHandler(BaseHTTPRequestHandler):
         try:
             learned = learn_faces(self.db_path, apply=True)
             suggestions = int(learned["suggestions"])
-            with self.db() as con:
-                self._queue_writes(con, [entry["asset_id"] for entry in learned.get("auto_confirmed", [])])
         except Exception as exc:  # A merge remains valid even if face rebuilding is unavailable.
             learning_error = str(exc)
         # A merge folds one person's confirmed photos into another and cannot be

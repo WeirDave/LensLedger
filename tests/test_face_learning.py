@@ -174,7 +174,7 @@ class LearnOrchestrationTests(unittest.TestCase):
             self.assertNotIn("Alice", result["suggestions_by_person"])
             self.assertNotIn("Alicia", result["suggestions_by_person"])
 
-    def test_learn_suggests_moderate_matches_and_auto_confirms_near_certain_ones(self):
+    def test_learn_only_ever_suggests_however_close_the_match(self):
         from face_learning import learn
         from photo_index import connect, utc_now
 
@@ -200,13 +200,10 @@ class LearnOrchestrationTests(unittest.TestCase):
             for index, angle in enumerate((0.0, 4.0, -4.0)):
                 _insert_confirmed_face(con, root, person_id, f"known-{index}.jpg", angle, index * 2 + 1)
 
-            # Near-identical to the trained cluster (cos(2deg) ~= 0.999): well
-            # past AUTO_CONFIRM_THRESHOLD (0.90) -- should confirm immediately
-            # rather than sit in the review queue.
-            auto_asset = add_face(con, root, "near-certain.jpg", 2.0, 900)
-            # 30 degrees off (cos(30deg) ~= 0.866): clears SUGGESTION_THRESHOLD
-            # (0.76) but not AUTO_CONFIRM_THRESHOLD -- should be proposed for
-            # human review, not auto-confirmed.
+            # Near-identical to the trained cluster (cos(2deg) ~= 0.999): still
+            # only a suggestion, for a person to look at.
+            near_asset = add_face(con, root, "near-certain.jpg", 2.0, 900)
+            # 30 degrees off (cos(30deg) ~= 0.866): clears SUGGESTION_THRESHOLD.
             moderate_asset = add_face(con, root, "moderate.jpg", 30.0, 901)
             # 48 degrees off (cos(48deg) ~= 0.669): below the suggestion
             # threshold entirely -- should not appear anywhere.
@@ -216,45 +213,26 @@ class LearnOrchestrationTests(unittest.TestCase):
 
             result = learn(database)
             suggested_assets = {sample["asset_id"] for sample in result["proposal_samples"].get("Friend", [])}
-            auto_confirmed_assets = {entry["asset_id"] for entry in result["auto_confirmed"]}
 
-            self.assertIn(auto_asset, auto_confirmed_assets)
-            self.assertNotIn(auto_asset, suggested_assets)
+            self.assertIn(near_asset, suggested_assets)
             self.assertIn(moderate_asset, suggested_assets)
-            self.assertNotIn(moderate_asset, auto_confirmed_assets)
             self.assertNotIn(weak_asset, suggested_assets)
-            self.assertNotIn(weak_asset, auto_confirmed_assets)
+            self.assertNotIn("auto_confirmed", result)
 
-            # The auto-confirmed match should behave exactly like a manual
-            # confirmation: a real 'confirmed' row, tagged as the person, and
-            # findable through the same full-text index tags feed.
-            con = sqlite3.connect(database)
-            con.row_factory = sqlite3.Row
-            row = con.execute(
-                "SELECT state, source FROM asset_people WHERE asset_id=? AND person_id=?",
-                (auto_asset, person_id),
-            ).fetchone()
-            self.assertEqual(row["state"], "confirmed")
-            self.assertEqual(row["source"], "learned_face_auto")
-            tag = con.execute(
-                """SELECT 1 FROM asset_tags at JOIN tags t ON t.id=at.tag_id
-                   WHERE at.asset_id=? AND at.source='person' AND t.name='Friend'""",
-                (auto_asset,),
-            ).fetchone()
-            self.assertIsNotNone(tag)
-            con.close()
-
-            # Re-running learn() must not re-delete or duplicate the
-            # auto-confirmed row -- it is durable state now, not a
-            # transient suggestion.
+            # Run twice: still one suggestion each, nothing confirmed, and no
+            # name tagged on a photo nobody has looked at.
             learn(database)
             con = sqlite3.connect(database)
-            count = con.execute(
-                "SELECT COUNT(*) FROM asset_people WHERE asset_id=? AND person_id=?",
-                (auto_asset, person_id),
+            states = con.execute(
+                "SELECT state, source FROM asset_people WHERE asset_id IN (?,?)",
+                (near_asset, moderate_asset),
+            ).fetchall()
+            tagged = con.execute(
+                "SELECT COUNT(*) FROM asset_tags WHERE asset_id=? AND source='person'", (near_asset,)
             ).fetchone()[0]
             con.close()
-            self.assertEqual(count, 1)
+            self.assertEqual(states, [("suggested", "learned_face")] * 2)
+            self.assertEqual(tagged, 0)
 
     def test_learn_excludes_faces_marked_not_a_person_or_unknown(self):
         # Both People-review dispositions ("Not a person" -> ignored_at,
@@ -296,11 +274,9 @@ class LearnOrchestrationTests(unittest.TestCase):
 
             result = learn(database)
             suggested_assets = {sample["asset_id"] for sample in result["proposal_samples"].get("Friend", [])}
-            auto_confirmed_assets = {entry["asset_id"] for entry in result["auto_confirmed"]}
 
             for excluded_asset in (not_a_person_asset, unknown_asset):
                 self.assertNotIn(excluded_asset, suggested_assets)
-                self.assertNotIn(excluded_asset, auto_confirmed_assets)
 
 
 if __name__ == "__main__":
