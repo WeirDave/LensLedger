@@ -288,9 +288,30 @@ def delete_cached_model(model_id: str) -> bool:
     path = _hf_cache_dir() / repo_dir
     if path.is_dir():
         import shutil
+        forget_search_models()
         shutil.rmtree(path)
         return True
     return False
+
+
+_search_models: dict[str, object] = {}
+_search_models_lock = threading.Lock()
+
+
+def search_encoder(model: str = DEFAULT_MODEL):
+    """The model for searches, loaded once and kept: loading it takes far longer
+    than the search. Only the latest model used is held."""
+    with _search_models_lock:
+        encoder = _search_models.get(model)
+        if encoder is None:
+            _search_models.clear()
+            encoder = _search_models[model] = encoder_for(model)
+        return encoder
+
+
+def forget_search_models() -> None:
+    with _search_models_lock:
+        _search_models.clear()
 
 
 def encoder_for(model: str = DEFAULT_MODEL):
@@ -751,7 +772,7 @@ def search(
         raise RuntimeError(
             "Meaning search has not been indexed yet. Run semantic_index.py build first."
         )
-    encoder = encoder or encoder_for(entry["model"])
+    encoder = encoder or search_encoder(entry["model"])
     query = normalize(encoder.encode_text(text))
     ranked = _rank(entry, query)
     return ranked[max(0, offset):max(0, offset) + max(1, limit)]

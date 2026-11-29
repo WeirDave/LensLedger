@@ -6,6 +6,11 @@ import re
 import sqlite3
 from collections import defaultdict
 
+try:
+    import numpy as np
+except ImportError:  # optional: comparisons are then made one at a time
+    np = None
+
 # Bits that may differ, out of 64, for two photos to count as the same picture.
 # 5 keeps a resized, recompressed or lightly brightened copy together while
 # staying far from the ~32 that unrelated photos average.
@@ -16,6 +21,31 @@ MIN_BITS_SET = 6
 _BANDS = 8  # 8 bands of 8 bits: two hashes within 7 bits of each other share one
 
 _COPY_NAME_RE = re.compile(r"\bcopy\b|\(\d+\)", re.IGNORECASE)
+
+
+def _look_alikes(hashes: list[int], buckets, max_distance: int):
+    """Pairs of positions whose hashes are within `max_distance` bits, among
+    those sharing a bucket. A pair sharing several bands is reported once for
+    each, which costs nothing to join; remembering every pair compared, to
+    report it once, took gigabytes for a large library."""
+    if np is None or not hasattr(np, "bitwise_count"):
+        for members in buckets:
+            for position, first in enumerate(members):
+                bits = hashes[first]
+                for second in members[position + 1:]:
+                    if (bits ^ hashes[second]).bit_count() <= max_distance:
+                        yield first, second
+        return
+    values = np.array(hashes, dtype=np.uint64)
+    for members in buckets:
+        if len(members) < 2:
+            continue
+        positions = np.array(members)
+        own = values[positions]
+        for index in range(len(members) - 1):
+            distance = np.bitwise_count(own[index + 1:] ^ own[index])
+            for offset in np.flatnonzero(distance <= max_distance):
+                yield members[index], int(positions[index + 1 + offset])
 
 
 def find_similar_groups(
@@ -57,16 +87,8 @@ def find_similar_groups(
             item = parent[item]
         return item
 
-    seen_pairs: set[tuple[int, int]] = set()
-    for members in buckets.values():
-        for position, first in enumerate(members):
-            for second in members[position + 1:]:
-                pair = (first, second)
-                if pair in seen_pairs:
-                    continue
-                seen_pairs.add(pair)
-                if (hashes[first][0] ^ hashes[second][0]).bit_count() <= max_distance:
-                    parent[find(first)] = find(second)
+    for first, second in _look_alikes([bits for bits, _row in hashes], buckets.values(), max_distance):
+        parent[find(first)] = find(second)
 
     clusters: dict[int, list[int]] = defaultdict(list)
     for index in range(len(hashes)):

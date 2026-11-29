@@ -111,6 +111,7 @@ from semantic_index import (
     GPU_SWITCH_MARKER as SEMANTIC_GPU_SWITCH_MARKER,
     run_pip as semantic_run_pip,
     encoder_for as semantic_encoder_for,
+    search_encoder as semantic_search_encoder,
     face_crop_pending as semantic_face_crop_pending,
     is_available as semantic_is_available,
     model_cache_info as semantic_model_cache_info,
@@ -4138,7 +4139,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                 # Narrowed by a date, rating, person or other filter: rank every
                 # indexed photo, keep those that pass, then page what is left.
                 chosen_people = filters.people if filters else []
-                encoder = semantic_encoder_for(str(coverage["model"])) if chosen_people else None
+                encoder = semantic_search_encoder(str(coverage["model"])) if chosen_people else None
                 everything = semantic_search(type(self).db_path, query, max(total, 1), 0, encoder=encoder)
                 passing = keep_matching_ids(con, [asset_id for asset_id, _score in everything],
                                             base_where, values)

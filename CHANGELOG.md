@@ -6,6 +6,13 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.62.3 — 2026-11-29
+
+- **Similar photos** used a small fraction of the memory it did in large libraries and found the same groups.
+- Changes were saved sooner while a library scan, face detection or text recognition was running.
+- The **People Index** and the other people pages became faster in large libraries.
+- **Meaning (AI)** search kept its model loaded, so later searches and further pages answered much sooner.
+
 ## 1.62.2 — 2026-11-29
 
 - **Tag faces** showed the next waiting faces after a group was confirmed or dismissed, in place of reporting that none were left.

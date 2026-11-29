@@ -447,7 +447,7 @@ class ServerWorkflowTests(unittest.TestCase):
         blended = MagicMock(return_value=[(ids["2026-03-01 tall.jpg"], 1.0), (ids["2026-08-09 sample.jpg"], 0.9)])
         with patch.object(self.photo_search, "semantic_search", return_value=ranked), \
              patch.object(self.photo_search, "semantic_status", return_value=status), \
-             patch.object(self.photo_search, "semantic_encoder_for", return_value="encoder"), \
+             patch.object(self.photo_search, "semantic_search_encoder", return_value="encoder"), \
              patch.object(self.photo_search, "semantic_blend_person_faces", blended):
             with_person = self.listed(f"scope=semantic&q=beard&people={person}")
             without_person = self.listed("scope=semantic&q=beard")

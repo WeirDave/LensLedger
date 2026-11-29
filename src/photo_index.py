@@ -61,6 +61,9 @@ SQLITE_BUSY_TIMEOUT_MS = 30_000
 # transactions lets work that is waiting to write get its turn: SQLite does not
 # queue writers, and retries at intervals of up to a tenth of a second.
 REMOVAL_BATCH = 500
+# The longest a scan holds changes before saving them, so that anything else
+# waiting to write gets its turn.
+SCAN_SAVE_SECONDS = 2.0
 # A scan about to remove at least this many photos backs the catalog up first.
 LARGE_REMOVAL = 20
 REMOVAL_PAUSE_SECONDS = 0.1
@@ -566,6 +569,11 @@ def _configure_connection(con: sqlite3.Connection) -> sqlite3.Connection:
                        ("facets_scanned", "INTEGER NOT NULL DEFAULT 0")):
         if name not in columns:
             con.execute(f"ALTER TABLE assets ADD COLUMN {name} {kind}")
+    # Made here, after the columns they cover exist. Without them the People
+    # pages read the whole of both tables for every person.
+    con.execute("CREATE INDEX IF NOT EXISTS idx_asset_people_person ON asset_people(person_id, state, asset_id)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_asset_people_face ON asset_people(face_id)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_face_embeddings_person ON face_embeddings(person_id)")
     publication_columns = {row[1] for row in con.execute("PRAGMA table_info(metadata_publications)")}
     if "completed_at" not in publication_columns:
         con.execute("ALTER TABLE metadata_publications ADD COLUMN completed_at TEXT")
@@ -849,8 +857,8 @@ def extract_facets(path: Path) -> dict[str, object]:
     return facets
 
 
-def store_facets(con: sqlite3.Connection, asset_id: int, path: Path) -> None:
-    facets = extract_facets(path)
+def store_facets(con: sqlite3.Connection, asset_id: int, path: Path, facets: dict | None = None) -> None:
+    facets = facets if facets is not None else extract_facets(path)
     con.execute(
         "UPDATE assets SET camera_make=?, camera_model=?, width=?, height=?, facets_scanned=? WHERE id=?",
         (facets["camera_make"], facets["camera_model"], facets["width"], facets["height"],
@@ -1406,6 +1414,10 @@ def _index_file(con: sqlite3.Connection, path: Path, rel: Path, stat: os.stat_re
         # it had, or gets none, and the next scan reads it.
         require_readable(path)
         embedded = extract_embedded_tags(path)
+    # Everything slow is read before the database is locked.
+    taken = capture_date_from_path(path) if placeholder else capture_date_for(path)
+    looks = "" if placeholder else visual_hash(path)
+    facets = None if placeholder else extract_facets(path)
     # Moved to the trash since the walk listed it: saving it now would take its
     # record back out of the trash. The write lock keeps that from happening
     # between this check and the save.
@@ -1439,15 +1451,15 @@ def _index_file(con: sqlite3.Connection, path: Path, rel: Path, stat: os.stat_re
         (str(path), rel_text, folder, path.name, path.suffix.lower(), media_type(path),
          stat.st_size, stat.st_mtime_ns, 0 if placeholder else 1, 0 if placeholder else 1,
          latitude, longitude,
-         capture_date_from_path(path) if placeholder else capture_date_for(path),
+         taken,
          0 if placeholder else CAPTURE_DATE_VERSION,
-         "" if placeholder else visual_hash(path), 0 if placeholder else VISUAL_HASH_VERSION,
+         looks, 0 if placeholder else VISUAL_HASH_VERSION,
          file_hash, utc_now()),
     )
     asset_id = int(con.execute("SELECT id FROM assets WHERE relative_path = ?", (rel_text,)).fetchone()[0])
     if not placeholder:
         refresh_embedded_tags(con, asset_id, path, embedded)
-        store_facets(con, asset_id, path)
+        store_facets(con, asset_id, path, facets)
     folder_names = [r[0] for r in con.execute("SELECT tag FROM folder_tags WHERE folder = ?", (folder,))]
     if not folder_names:
         inferred = infer_tags(folder)
@@ -1618,11 +1630,18 @@ def scan_library(
             pass
         print(f"ERROR\t{path}\t{exc}", file=sys.stderr)
 
+    last_saved = time.monotonic()
+
     def index_file(path: Path, rel: Path, stat: os.stat_result, placeholder: bool, file_hash: str) -> None:
+        nonlocal last_saved
         if _index_file(con, path, rel, stat, placeholder, file_hash):
             counts["changed"] += 1
-            if counts["changed"] % SCAN_SAVE_EVERY == 0:
+            if (counts["changed"] % SCAN_SAVE_EVERY == 0
+                    or time.monotonic() - last_saved >= SCAN_SAVE_SECONDS):
                 con.commit()
+                # SQLite does not queue writers: this is their chance.
+                time.sleep(REMOVAL_PAUSE_SECONDS)
+                last_saved = time.monotonic()
 
     def may_have_moved(stat: os.stat_result, file_hash: str) -> bool:
         # A photo already seen at its old path counts too: its file can be
@@ -2154,10 +2173,11 @@ def ocr_assets(
                         (text, asset_id),
                     )
                     rebuild_search_row(con, asset_id)
-                if int(counts["attempted"]) % 20 == 0:
-                    con.commit()
-                    if not quiet:
-                        print(f"ocr progress: {counts['attempted']}/{len(rows)}", file=sys.stderr)
+                # Saved photo by photo: reading the next one takes long
+                # enough to keep every other change waiting.
+                con.commit()
+                if int(counts["attempted"]) % 20 == 0 and not quiet:
+                    print(f"ocr progress: {counts['attempted']}/{len(rows)}", file=sys.stderr)
                 report()
                 if not (should_cancel and should_cancel()):
                     submit_next()

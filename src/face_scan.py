@@ -166,8 +166,9 @@ def scan_for_faces(
                 )
                 print(f"FACE_SCAN_ERROR\t{asset['relative_path']}\t{exc}", file=sys.stderr)
             result["processed"] += 1
-            if result["processed"] % 25 == 0:
-                con.commit()
+            # Saved photo by photo: analysing the next one takes long enough
+            # to keep every other change waiting.
+            con.commit()
             if progress:
                 progress(dict(result))
         con.commit()
