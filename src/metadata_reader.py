@@ -21,10 +21,22 @@ def _text_value(value: object) -> str:
         try:
             value = value.decode("utf-8")
         except UnicodeDecodeError:
-            # IPTC without the UTF-8 marker is conventionally Latin-1/cp1252.
+            # IPTC without the UTF-8 marker, and EXIF text that is not UTF-8,
+            # are conventionally Latin-1/cp1252.
             value = value.decode("cp1252", errors="replace")
         value = value.strip("\x00")
     return str(value).strip()
+
+
+def _exif_text(value: object) -> str:
+    # Pillow decodes EXIF text as Latin-1 whatever was stored, so the bytes
+    # are recovered to read UTF-8 as UTF-8.
+    if isinstance(value, str):
+        try:
+            value = value.encode("latin-1")
+        except UnicodeEncodeError:
+            pass
+    return _text_value(value)
 
 
 def _gps_decimal(values, reference: str) -> float | None:
@@ -89,8 +101,8 @@ def read_embedded_metadata(path: Path) -> dict[str, object]:
             exif = image.getexif()
             main = {ExifTags.TAGS.get(key, key): value for key, value in exif.items()}
             for source, label in (("ImageDescription", "Description"), ("Artist", "Creator"), ("Copyright", "Copyright")):
-                if source in main and _text_value(main[source]):
-                    descriptive[label] = _text_value(main[source])
+                if source in main and _exif_text(main[source]):
+                    descriptive[label] = _exif_text(main[source])
             make = _text_value(main.get("Make", ""))
             model = _text_value(main.get("Model", ""))
             if make or model:

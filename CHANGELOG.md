@@ -6,6 +6,10 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.57.2 — 2026-11-28
+
+- A photo's page showed accented letters in an EXIF description, creator or copyright line correctly instead of as garbled characters, including on PNG and WebP photos. Publishing from the **Description** box no longer wrote the garbled text into the photo.
+
 ## 1.57.1 — 2026-11-28
 
 - Adding or confirming a person no longer wrote a second, garbled copy of an accented name or keyword into the photo.

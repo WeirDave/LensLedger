@@ -27,6 +27,33 @@ class ServiceModuleTests(unittest.TestCase):
                 {"descriptive": [], "capture": [], "description": ""},
             )
 
+    def test_reader_shows_accented_exif_text_as_it_was_written(self):
+        written = {
+            "Description": (0x010E, "Zoë on the café steps"),
+            "Creator": (0x013B, "Łucja Brandt"),
+            "Copyright": (0x8298, "© Marta Quill"),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for suffix in (".png", ".webp", ".jpg"):
+                for encoding, fields in (
+                    ("utf-8", written),
+                    # Older software stores Western European bytes, which
+                    # cannot spell "Ł".
+                    ("cp1252", {k: v for k, v in written.items() if k != "Creator"}),
+                ):
+                    with self.subTest(suffix=suffix, encoding=encoding):
+                        photo = Path(directory) / f"{encoding}{suffix}"
+                        exif = Image.Exif()
+                        for tag, text in fields.values():
+                            exif[tag] = text.encode(encoding)
+                        Image.new("RGB", (8, 6), (12, 34, 56)).save(photo, exif=exif)
+
+                        found = read_embedded_metadata(photo)
+
+                        shown = {item["label"]: item["value"] for item in found["descriptive"]}
+                        self.assertEqual(shown, {k: v for k, (_, v) in fields.items()})
+                        self.assertEqual(found["description"], fields["Description"][1])
+
     def test_library_config_is_atomic_and_databases_are_separate(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

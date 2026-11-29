@@ -691,8 +691,8 @@ class TestWriteTagsEndpoint(unittest.TestCase):
         write as a second, garbled name."""
         self._exiftool_or_skip()
         # "Ł" is stored as a byte that the Western European code page leaves
-        # undefined.
-        names = ["Zoë Quill", "Łucja Brandt", "Marta Quill"]
+        # undefined, and a final "à" ends in a byte it reads as a space.
+        names = ["Zoë Quill", "Łucja Brandt", "Marta Quill", "Otto Quillà"]
         for name in names:
             self._add_person(name)
 
@@ -710,7 +710,7 @@ class TestWriteTagsEndpoint(unittest.TestCase):
             (self.asset_id,))}
         con.close()
         self.assertEqual({tag for tag in tags if not tag.isascii()},
-                         {"Zoë Quill", "Łucja Brandt"})
+                         {"Zoë Quill", "Łucja Brandt", "Otto Quillà"})
 
     def test_adding_people_keeps_western_european_iptc_from_other_software(self):
         self._exiftool_or_skip()
