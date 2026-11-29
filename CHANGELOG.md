@@ -6,6 +6,12 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.58.1 — 2026-11-29
+
+- **Preview & publish** no longer removed a title written by a camera or another program from a photo that had no subject in LensLedger.
+- **Preview & publish** no longer removed a caption that the **Description** box had not shown, such as one stored only as XMP in a PNG photo.
+- The preview table showed the current value in the **After** column for fields that publishing leaves unchanged, instead of a blank.
+
 ## 1.58.0 — 2026-11-29
 
 - Changes were written into photos automatically a few seconds after they were made: names, tags, hidden tags, subjects and star ratings. **Settings → Metadata publishing → Write changes to photos automatically** (on by default) controlled this. **Write outstanding tags** remained for anything not yet written.

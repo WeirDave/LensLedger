@@ -3191,6 +3191,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <li>Review the before/after comparison</li>
 <li>Click <strong>Publish</strong> to write the metadata</li>
 </ol>
+<p>The title comes from the photo&rsquo;s subject and the caption from the <strong>Description</strong> box. A photo with no subject keeps a title that a camera or another program put in it. Emptying a caption shown in the <strong>Description</strong> box removes it from the photo; a caption from another program that the box did not show stays.</p>
 <h3>Automatic writing</h3>
 <p>With <a href="/settings#metadata-publishing">Write changes to photos automatically</a> on, which it is unless you turn it off, a change you make is written into the photo a few seconds after the last change to it: naming a face, adding or confirming a person, People review and its undo, renaming or merging people, adding, hiding or showing a tag, the subject, star ratings, keeping the best of a set of duplicates, and face matches confirmed automatically. Labels from photo tagging, text found in pictures and folder tags picked up by a scan wait for <strong>Write outstanding tags</strong>, as do changes made while the setting was off or before it existed.</p>
 <ul>
@@ -4765,18 +4766,24 @@ class SearchHandler(BaseHTTPRequestHandler):
         people = self._people_for_file(con, asset_id, excluded, name_edits)
         before_fields = _exiftool_values(path)
         before_fields.pop("SourceFile", None)
-        after_fields = {
-            "IFD0:ImageDescription": description,
-            "XMP-dc:Description": description,
-            "IPTC:Caption-Abstract": description,
-            "XMP-dc:Title": subject,
-            "IPTC:ObjectName": subject,
-            "XMP-photoshop:Headline": subject,
-            "XMP-dc:Subject": keywords,
-            "IPTC:Keywords": keywords,
-            "XMP-microsoft:LastKeywordXMP": keywords,
-            "XMP-iptcExt:PersonInImage": people,
-        }
+        relative_path = asset["relative_path"]
+        # An empty value removes a caption or title only when it is LensLedger's
+        # own, or a caption the Description box showed and has been emptied.
+        # A field left out of "after" is not written, nor recorded as written.
+        write_description = (
+            bool(description)
+            or bool(read_embedded_metadata(path)["description"])
+            or not self._holds_other_text(con, relative_path, before_fields, "description", "")
+        )
+        write_subject = bool(subject) or not self._holds_other_text(
+            con, relative_path, before_fields, "subject", "")
+        after_fields = {}
+        if write_description:
+            after_fields.update(dict.fromkeys(self.EMBEDDED_CATEGORY_FIELDS["description"], description))
+        if write_subject:
+            after_fields.update(dict.fromkeys(self.EMBEDDED_CATEGORY_FIELDS["subject"], subject))
+        after_fields.update(dict.fromkeys(self.EMBEDDED_CATEGORY_FIELDS["keywords"], keywords))
+        after_fields.update(dict.fromkeys(self.EMBEDDED_CATEGORY_FIELDS["people"], people))
         return asset, path, {
             "before": before_fields,
             "after": after_fields,
@@ -5102,13 +5109,12 @@ class SearchHandler(BaseHTTPRequestHandler):
                 backup.unlink(missing_ok=True)
                 raise ValueError("The safety backup could not be verified")
             after = preview["summary"]
+            text_fields = (self.EMBEDDED_CATEGORY_FIELDS["description"]
+                           + self.EMBEDDED_CATEGORY_FIELDS["subject"])
             arguments = [
                 *EXIFTOOL_WRITE_OPTIONS,
-                f"-EXIF:ImageDescription={after['description']}",
-                f"-XMP-dc:Description={after['description']}",
-                f"-IPTC:Caption-Abstract={after['description']}",
-                f"-XMP-dc:Title={after['subject']}", f"-IPTC:ObjectName={after['subject']}",
-                f"-XMP-photoshop:Headline={after['subject']}",
+                *(f"-{field}={preview['after'][field]}"
+                  for field in text_fields if field in preview["after"]),
                 "-XMP-dc:Subject=", "-IPTC:Keywords=", "-XMP-microsoft:LastKeywordXMP=",
                 "-XMP-iptcExt:PersonInImage=",
             ]

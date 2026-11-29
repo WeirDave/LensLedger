@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from PIL import Image
+
 import tag_queue
 import test_server
 
@@ -525,6 +527,81 @@ class CaptionsAndTitlesFromElsewhere(AutoWriteTestCase):
                 self.write_and_check()
                 self.send("/api/people/review/undo", action_id=action_id)
                 self.write_and_check()
+
+
+class PreviewAndPublishKeepsOtherText(AutoWriteTestCase):
+    CAPTION = CaptionsAndTitlesFromElsewhere.CAPTION
+    TITLE = CaptionsAndTitlesFromElsewhere.TITLE
+    TEXT = CaptionsAndTitlesFromElsewhere.TEXT
+    TITLE_FIELDS = ("XMP-dc:Title", "IPTC:ObjectName", "XMP-photoshop:Headline")
+    CAPTION_FIELDS = ("IFD0:ImageDescription", "XMP-dc:Description", "IPTC:Caption-Abstract")
+
+    def add_other_text(self):
+        self.put_in_file(*(f"-{field}={value}" for field, value in self.TEXT.items()))
+        self.scan()
+
+    def publish(self, description, asset_id=None):
+        asset_id = asset_id or self.asset_id
+        preview = self.send("/api/publish/preview", id=asset_id, description=description)
+        self.send("/api/publish", id=asset_id, description=description,
+                  expected_after=preview["after"])
+        return preview
+
+    def text_in_file(self, fields, photo=None):
+        values = self.photo_search._exiftool_values(photo or self.photo)
+        return [values.get(field) for field in fields]
+
+    def recorded(self):
+        return json.loads(self.sql(
+            "SELECT after_json FROM metadata_publications ORDER BY id DESC LIMIT 1")[0][0])
+
+    def test_without_a_subject_another_programs_title_stays_publish_after_publish(self):
+        self.add_other_text()
+        for number in (1, 2):
+            with self.subTest(publish=number):
+                preview = self.publish(self.CAPTION)
+
+                self.assertEqual(self.text_in_file(self.TITLE_FIELDS), [self.TITLE] * 3)
+                self.assertEqual(set(preview["after"]) & set(self.TITLE_FIELDS), set())
+                self.assertEqual(set(self.recorded()) & set(self.TITLE_FIELDS), set())
+
+        self.send("/api/tag/add", id=self.asset_id, tag="harbour")
+        self.write_queued()
+        self.assertEqual(self.text_in_file(self.TITLE_FIELDS), [self.TITLE] * 3)
+
+    def test_a_subject_replaces_the_title_and_removing_it_removes_that_title(self):
+        self.add_other_text()
+        self.send("/api/subject", id=self.asset_id, subject="Station steps")
+        self.publish(self.CAPTION)
+        self.assertEqual(self.text_in_file(self.TITLE_FIELDS), ["Station steps"] * 3)
+
+        self.send("/api/subject", id=self.asset_id, subject="")
+        self.publish(self.CAPTION)
+
+        self.assertEqual(self.text_in_file(self.TITLE_FIELDS), [None] * 3)
+
+    def test_emptying_a_caption_the_box_showed_removes_it(self):
+        self.add_other_text()
+
+        self.publish("")
+
+        self.assertEqual(self.text_in_file(self.CAPTION_FIELDS), [None] * 3)
+        self.assertEqual(self.text_in_file(self.TITLE_FIELDS), [self.TITLE] * 3)
+
+    def test_a_caption_the_box_could_not_show_stays(self):
+        photo = self.library / "2026-08-11 drawing.png"
+        Image.new("RGB", (16, 16), "teal").save(photo)
+        self.photo_search._run_exiftool(
+            ["-overwrite_original", f"-XMP-dc:Description={self.CAPTION}", str(photo)])
+        self.scan()
+        asset_id = self.sql("SELECT id FROM assets WHERE relative_path=?", photo.name)[0][0]
+        shown = self.json_response(self.get(f"/api/asset?id={asset_id}"))
+        self.assertEqual(shown["embedded_metadata"]["description"], "", "the box starts empty")
+
+        preview = self.publish("", asset_id)
+
+        self.assertEqual(self.text_in_file(["XMP-dc:Description"], photo), [self.CAPTION])
+        self.assertNotIn("XMP-dc:Description", preview["after"])
 
 
 class WaitingAndFailing(AutoWriteTestCase):

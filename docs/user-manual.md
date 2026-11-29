@@ -391,6 +391,8 @@ Publishing writes your subjects, people, tags, and descriptions back into the ph
 3. Review the before/after comparison showing exactly what will change
 4. Click **Publish** to write the metadata
 
+The title comes from the photo's subject and the caption from the **Description** box. A photo with no subject keeps a title that a camera or another program put in it. Emptying a caption shown in the **Description** box removes it from the photo; a caption from another program that the box did not show stays.
+
 ### Automatic writing
 
 With **Write changes to photos automatically** on under **Settings > Metadata publishing**, which it is unless you turn it off, a change you make is written into the photo a few seconds after the last change to it: naming a face, adding or confirming a person, People review and its undo, renaming or merging people, adding, hiding or showing a tag, the subject, star ratings, keeping the best of a set of duplicates, and face matches confirmed automatically. Labels from photo tagging, text found in pictures and folder tags picked up by a scan wait for **Write outstanding tags**, as do changes made while the setting was off or before it existed.
