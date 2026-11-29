@@ -511,12 +511,23 @@ By default, databases are stored in `%LOCALAPPDATA%\LensLedger\Libraries\`. When
 
 From **Scan your photos**, click **Create verified database backup**. This creates a SQLite online backup with an integrity check, stored in `%LOCALAPPDATA%\LensLedger\Database Backups\`.
 
+LensLedger also makes copies by itself, in the same folder:
+
+- once a day while it is running, and the first time a new version opens a library (the last 7 are kept)
+- before a scan removes 20 or more photos that are no longer in the library, before **Import database**, and before a restore (the last 3 of each are kept)
+
+If the database cannot be backed up before such a removal, the photos stay in the index.
+
+### Restoring a backup
+
+**Settings > Database > Backups** lists the copies for the library that is open, with the date, the number of photos and why each was made. **Restore** puts tags, people and scan results back to how they were in that copy. The current database is backed up first, photo files are not changed, and changes still waiting to be written into photos are dropped.
+
 ### Export and import
 
 From **Settings > Database**:
 
 - **Export database** — creates a portable ZIP containing the database, face data, and a manifest. Useful for backups or moving to a new machine.
-- **Import database** — restores from a previous export ZIP. File paths are automatically remapped to the current library location. The index being replaced is first saved to the `Database Backups` folder, and the import is refused while a scan or other job is running.
+- **Import database** — asks for confirmation, then restores from a previous export ZIP. File paths are automatically remapped to the current library location. The index being replaced is first saved to the `Database Backups` folder, and the import is refused while a scan or other job is running.
 
 Your photos are not included in exports — only the LensLedger index is transferred.
 

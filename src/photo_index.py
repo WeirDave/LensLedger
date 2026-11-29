@@ -35,7 +35,9 @@ try:
 except ImportError:
     pass
 
+import catalog_backups
 from app_paths import libraries_root
+from console_log import log as console_log
 from generate_historical_folder_tags import infer_tags
 from product import APP_NAME, APP_VERSION
 
@@ -59,6 +61,8 @@ SQLITE_BUSY_TIMEOUT_MS = 30_000
 # transactions lets work that is waiting to write get its turn: SQLite does not
 # queue writers, and retries at intervals of up to a tenth of a second.
 REMOVAL_BATCH = 500
+# A scan about to remove at least this many photos backs the catalog up first.
+LARGE_REMOVAL = 20
 REMOVAL_PAUSE_SECONDS = 0.1
 # New and changed photos a scan reads between two saves.
 SCAN_SAVE_EVERY = 500
@@ -1814,6 +1818,18 @@ def scan_library(
         # for one batch at a time.
         con.commit()
         remove_ids = sorted(int(known[rel_text]["id"]) for rel_text in missing)
+        if len(remove_ids) >= LARGE_REMOVAL:
+            # Their people, faces and captions exist only in the catalog, and a
+            # half-synced or moved folder looks exactly like deleted photos.
+            try:
+                saved = catalog_backups.create(db_path, "removal")
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                con.close()
+                raise OSError(
+                    f"{len(remove_ids):,} photos are missing, but the database could not be backed up "
+                    f"first, so they were left in the index: {exc}") from exc
+            console_log(f"Photo locations: {len(remove_ids):,} photos are gone; "
+                        f"the database was backed up first as {saved.name}")
         for start in range(0, len(remove_ids), REMOVAL_BATCH):
             if start:
                 time.sleep(REMOVAL_PAUSE_SECONDS)

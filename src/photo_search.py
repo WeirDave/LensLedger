@@ -78,6 +78,7 @@ from lensledger_updater import (check_for_update, is_managed_install, managed_in
 from metadata_reader import pixel_hash as _pixel_hash, read_embedded_metadata
 from video_frames import video_frame
 import metadata_backups
+import catalog_backups
 import garbled_keywords
 import tag_queue
 from photo_index import (
@@ -957,35 +958,32 @@ def _exiftool_values(path: Path) -> dict[str, object]:
 
 def create_verified_database_backup(db_path: Path) -> Path:
     """Create an SQLite online backup and refuse to keep an invalid copy."""
-    source_path = db_path.resolve()
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    destination = (database_backup_root() / f"{source_path.stem}-{stamp}.sqlite3").resolve()
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.relative_to(database_backup_root().resolve())
-    source = sqlite3.connect(source_path, timeout=SQLITE_BUSY_TIMEOUT_MS / 1_000)
-    target = sqlite3.connect(destination, timeout=SQLITE_BUSY_TIMEOUT_MS / 1_000)
+    return catalog_backups.create(db_path)
+
+
+def _take_due_backup(database) -> None:
+    """The daily copy of the catalog, if one is due. A failure is reported and
+    never stops what was about to happen."""
     try:
-        source.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
-        target.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
-        source.backup(target)
-    finally:
-        target.close()
-        source.close()
-    check = sqlite3.connect(destination, timeout=SQLITE_BUSY_TIMEOUT_MS / 1_000)
-    try:
-        check.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
-        integrity = str(check.execute("PRAGMA quick_check").fetchone()[0])
-    finally:
-        check.close()
-    if integrity != "ok":
-        destination.unlink(missing_ok=True)
-        raise ValueError("database backup verification failed")
-    return destination
+        made = catalog_backups.ensure_recent(Path(database))
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        console_log(f"Database backup: could not be taken — {exc}")
+        return
+    if made:
+        console_log(f"Database backup: saved {made.name}")
+
+
+def _keep_backups_current(handler_class) -> None:
+    """Looks every hour, so a LensLedger left running still gets daily copies."""
+    while True:
+        time.sleep(3600)
+        _take_due_backup(handler_class.db_path)
 
 
 def _run_library_scan_job(handler_class, root, database, started_at):
     """Run one location/library scan pass, updating handler_class.library_job as it goes."""
     console_log(f"Photo locations: scanning {root}")
+    _take_due_backup(database)
     try:
         _lib_started_logged = False
         _lib_last_log_time = time.monotonic()
@@ -1155,6 +1153,7 @@ ACTION_LABELS = {
     "/api/garbled-keywords/cancel": "Garbled keywords — stop requested",
     "/api/photo-backups/clear": "Clear photo safety copies",
     "/api/database/backup": "Create database backup",
+    "/api/database/restore": "Restore a database backup",
     "/api/settings/save": "Save settings",
     "/api/settings/export": "Export database",
     "/api/settings/import": "Import database",
@@ -2485,6 +2484,8 @@ class SearchHandler(BaseHTTPRequestHandler):
             return self.diagnostics()
         if url.path == "/api/log/recent":
             return self.recent_log()
+        if url.path == "/api/database/backups":
+            return self.database_backups()
         if url.path == "/api/ocr/status":
             return self.ocr_status()
         if url.path == "/api/ocr/errors":
@@ -2758,6 +2759,8 @@ class SearchHandler(BaseHTTPRequestHandler):
             return self.cancel_ocr(body)
         if route == "/api/database/backup":
             return self.backup_database(body)
+        if route == "/api/database/restore":
+            return self.restore_database_backup(body)
         if route == "/api/semantic/start":
             return self.start_semantic_index(body)
         if route == "/api/semantic/cancel":
@@ -3002,6 +3005,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <div class="field"><label for="ingestInterval">Check interval (minutes)</label><input type="number" id="ingestInterval" min="5" max="1440" value="{int(ingest.get('interval_minutes', 10))}"><span class="hint">How often to check for new photos when import is enabled. Default: 10</span></div></section>
 <section class="card" id="database"><h2>Database</h2><p>Export creates a portable copy of your tags, people, and scan results — useful for backups or moving to a new machine. Import restores from a previous export. Your photos are not included; only the LensLedger index is transferred.</p>
 <div class="library-actions"><button type="button" class="secondary" id="exportDatabase">Export database</button><button type="button" class="secondary" id="importDatabase">Import database</button><span class="export-status" id="exportStatus"></span></div>
+<h3>Backups</h3><p>LensLedger copies the database once a day, before a new version first opens it, and before a scan removes many photos, an import or a restore. <strong>Restore</strong> puts tags, people and scan results back to how they were in that copy. Photo files are not changed.</p><div class="library-list" id="backupList"></div>
 <p class="data-location">Database: <code>{html.escape(str(library_db_path(Path(self.library_root))))}</code></p>
 <p class="data-location">Application data: <code>{html.escape(str(data_root()))}</code></p>
 <p class="data-location">Log file: <code>{html.escape(str(data_root() / "Logs" / "LensLedger.log"))}</code></p></section>
@@ -3453,11 +3457,19 @@ class SearchHandler(BaseHTTPRequestHandler):
 <p>Each library has its own database. By default, it is stored inside the library in a hidden <code>.LensLedger</code> folder (e.g. <code>Photos\\.LensLedger\\LensLedger-Photos.sqlite3</code>). You can also choose to store it in <code>{html.escape(str(data_root()))}\\Libraries\\</code> when adding a library.</p>
 <h3>Verified backups</h3>
 <p>From <a href="/scan-photos">Scan your photos</a>, click <strong>Create verified database backup</strong>. Backups are stored in <code>{html.escape(str(data_root()))}\\Database Backups\\</code>.</p>
+<p>LensLedger also makes copies by itself, in the same folder:</p>
+<ul>
+<li>once a day while it is running, and the first time a new version opens a library (the last 7 are kept)</li>
+<li>before a scan removes 20 or more photos that are no longer in the library, before <strong>Import database</strong>, and before a restore (the last 3 of each are kept)</li>
+</ul>
+<p>If the database cannot be backed up before such a removal, the photos stay in the index.</p>
+<h3>Restoring a backup</h3>
+<p><a href="/settings#database">Settings &gt; Database &gt; Backups</a> lists the copies for the library that is open, with the date, the number of photos and why each was made. <strong>Restore</strong> puts tags, people and scan results back to how they were in that copy. The current database is backed up first, photo files are not changed, and changes still waiting to be written into photos are dropped.</p>
 <h3>Export and import</h3>
 <p>From <a href="/settings">Settings &gt; Database</a>:</p>
 <ul>
 <li><strong>Export database</strong> &mdash; creates a portable ZIP containing the database, face data, and a manifest. Useful for backups or moving to a new machine.</li>
-<li><strong>Import database</strong> &mdash; restores from a previous export ZIP. File paths are automatically remapped to the current library location. The index being replaced is first saved to the Database Backups folder, and the import is refused while a scan or other job is running.</li>
+<li><strong>Import database</strong> &mdash; asks for confirmation, then restores from a previous export ZIP. File paths are automatically remapped to the current library location. The index being replaced is first saved to the Database Backups folder, and the import is refused while a scan or other job is running.</li>
 </ul>
 <div class="tip"><strong>Note:</strong> Your photos are not included in exports &mdash; only the LensLedger index is transferred.</div>
 <div class="back-to-top"><a href="#top">Back to top</a></div>
@@ -3897,6 +3909,10 @@ class SearchHandler(BaseHTTPRequestHandler):
         if not Path(zip_path).is_file():
             raise ValueError("selected file does not exist")
         with SearchHandler.photo_file_lock:
+            # Choosing the file can take a while, and a job may have started.
+            busy = running_cancellable_jobs(type(self))
+            if busy:
+                raise ValueError(f"wait for {', '.join(busy)} to finish before importing")
             self._import_database_from(Path(zip_path))
 
     def _import_database_from(self, zip_path: Path):
@@ -3930,6 +3946,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                     except ValueError:
                         raise ValueError("this export contains a file outside the Face Data folder and was not imported") from None
                     face_files.append((name, dest))
+            saved = ""
             if "database.sqlite3" in names:
                 db_dest = self.db_path
                 temp_db = db_dest.with_suffix(".import.sqlite3")
@@ -3947,16 +3964,11 @@ class SearchHandler(BaseHTTPRequestHandler):
                             con.commit()
                         finally:
                             con.close()
-                    if db_dest.is_file():
-                        create_verified_database_backup(db_dest)
-                    shutil.move(str(temp_db), str(db_dest))
-                    # The replaced database's write-ahead files describe the old
-                    # one; left in place, SQLite would replay them into the new.
-                    for leftover in ("-wal", "-shm"):
-                        db_dest.with_name(db_dest.name + leftover).unlink(missing_ok=True)
-                except Exception:
-                    temp_db.unlink(missing_ok=True)
-                    raise
+                    saved = catalog_backups.keep_current(db_dest, "import")
+                    catalog_backups.replace_catalog(db_dest, temp_db)
+                finally:
+                    for leftover in ("", "-wal", "-shm"):
+                        temp_db.with_name(temp_db.name + leftover).unlink(missing_ok=True)
             for name, dest in face_files:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(name) as src, open(dest, "wb") as dst:
@@ -3964,8 +3976,32 @@ class SearchHandler(BaseHTTPRequestHandler):
         console_log(f"Import database: replaced the index from {Path(zip_path).name} "
                     f"({manifest.get('photo_count', '?')} photos)")
         message = f"Imported from {Path(zip_path).name} ({manifest.get('photo_count', '?')} photos)"
+        if saved:
+            message += f". The database it replaced was backed up as {saved}"
         if skipped_pickles:
             message += f"; {skipped_pickles} pickle file{'' if skipped_pickles == 1 else 's'} were not imported"
+        self.send_json({"ok": True, "message": message})
+
+    def database_backups(self):
+        self.send_json({"backups": catalog_backups.listing(Path(self.db_path), Path(self.library_root))})
+
+    def restore_database_backup(self, body):
+        name = str(body.get("name", ""))
+        with SearchHandler.photo_file_lock:
+            busy = running_cancellable_jobs(type(self))
+            if busy:
+                raise ValueError(f"wait for {', '.join(busy)} to finish before restoring")
+            database = Path(self.db_path)
+            offered = {item["name"] for item in catalog_backups.listing(database, Path(self.library_root))}
+            if name not in offered:
+                raise ValueError("that backup is no longer available")
+            source = database_backup_root() / name
+            saved = catalog_backups.keep_current(database, "restore", spare=source)
+            catalog_backups.replace_catalog(database, source)
+        console_log(f"Restore a database backup: restored {name}")
+        message = f"Restored the backup {name}"
+        if saved:
+            message += f". The database it replaced was backed up as {saved}"
         self.send_json({"ok": True, "message": message})
 
     def parse_photo_query(self, params):
@@ -10366,6 +10402,8 @@ def main():
     root = (args.root or load_library_state()).resolve()
     database = (args.db or library_db_path(root)).resolve()
     associate_db_path(root, database)
+    # Before anything opens it: a new version copies the catalog as the old one left it.
+    _take_due_backup(database)
     SearchHandler.root_given_at_launch = args.root is not None
     SearchHandler.current_library = (root, database); SearchHandler.csrf_token = secrets.token_urlsafe(32)
     server = LensLedgerHTTPServer(("localhost", args.port), SearchHandler); url = f"http://localhost:{args.port}/"
@@ -10407,6 +10445,8 @@ def main():
     # Changes still waiting from an earlier run are written once it is under way.
     SearchHandler.tag_writer = tag_queue.TagWriter(SearchHandler.auto_write_step)
     SearchHandler.tag_writer.start()
+    threading.Thread(target=_keep_backups_current, args=(SearchHandler,),
+                     name="LensLedger-backups", daemon=True).start()
     print("\n" + "=" * 62, flush=True)
     if args.restarted:
         print(f"  {APP_NAME} v{APP_VERSION} — new version loaded.\n  {APP_TAGLINE}\n", flush=True)

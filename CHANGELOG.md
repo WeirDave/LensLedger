@@ -6,6 +6,14 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.62.0 — 2026-11-29
+
+- The library database was backed up automatically once a day, before a new version first opened it, and before a scan removed 20 or more photos, an import or a restore.
+- **Settings → Database → Backups** listed the copies for the open library and restored one after confirmation.
+- **Import database** asked for confirmation first and replaced the database as a single operation, so a failed import left the previous database in place.
+- A damaged database could be replaced by an import or a restore, and the damaged file was kept.
+- Version 1.61.3 was not published, and its changes were included in this release. The safety copy limits also kept an unfinished write’s copy when its folder was reached through a shortened path or a folder junction.
+
 ## 1.61.3 — 2026-11-29
 
 - **Restore last publish** asked before replacing a photo that had changed since LensLedger wrote it. It and **Put back the originals** saved the replaced version with the safety copies.

@@ -135,13 +135,15 @@ def prune(backup_root: Path, keep_days: int | None = None,
     """
     if not backup_root.is_dir():
         return {"removed": 0, "freed_bytes": 0}
-    kept = {os.path.normcase(os.path.abspath(path)) for path in keep}
+    # Compared as the file system spells them: one folder can be named by a
+    # short or a long path, or reached through a junction.
+    kept = {os.path.normcase(os.path.realpath(path)) for path in keep}
 
     entries: list[tuple[float, int, Path]] = []
     for path in backup_root.rglob("*"):
         if not path.is_file() or not _is_backup(path):
             continue
-        if os.path.normcase(os.path.abspath(path)) in kept:
+        if kept and os.path.normcase(os.path.realpath(path)) in kept:
             continue
         try:
             stat = path.stat()

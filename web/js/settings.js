@@ -222,6 +222,33 @@ async function loadExportStatus(){
   }catch(e){}
 }
 
+async function loadBackups(){
+  const el=$('#backupList');if(!el)return;
+  try{
+    const data=await (await fetch('/api/database/backups')).json();
+    el.replaceChildren();
+    if(!data.backups.length){el.textContent='No backups yet.';return}
+    data.backups.forEach(copy=>{
+      const item=document.createElement('div');item.className='library-item';
+      const text=document.createElement('span');text.className='path';
+      const label=new Date(copy.made).toLocaleString()+' · '+Number(copy.photos).toLocaleString()+' photos · '+copy.kind;
+      text.textContent=label;
+      const button=document.createElement('button');button.type='button';button.className='secondary';button.textContent='Restore';
+      button.onclick=()=>restoreBackup(copy,label,button);
+      item.append(text,button);el.append(item);
+    });
+  }catch(e){el.textContent='Could not list the backups.'}
+}
+async function restoreBackup(copy,label,button){
+  if(!await askConfirm('Restore this backup?',[label,'Tags, people and scan results go back to how they were then. Photo files are not changed. The database as it is now is backed up first.'],'Restore'))return;
+  button.disabled=true;
+  const res=await post('/api/database/restore',{name:copy.name});
+  button.disabled=false;
+  if(res.error){toast(res.error,true);return}
+  toast(res.message);loadBackups();
+}
+loadBackups();
+
 const exportBtn=$('#exportDatabase');
 if(exportBtn)exportBtn.onclick=async()=>{
   exportBtn.disabled=true;exportBtn.textContent='Exporting…';
@@ -234,11 +261,12 @@ if(exportBtn)exportBtn.onclick=async()=>{
 
 const importBtn=$('#importDatabase');
 if(importBtn)importBtn.onclick=async()=>{
+  if(!await askConfirm('Import a database?',['This replaces the tags, people and scan results of the library now open with those in the export file you choose.','Photo files are not changed. The current database is backed up first.'],'Choose file'))return;
   importBtn.disabled=true;importBtn.textContent='Importing…';
   const res=await post('/api/settings/import',{});
   importBtn.disabled=false;importBtn.textContent='Import database';
   if(res.error){toast(res.error,true);return}
-  toast('Database imported: '+res.message);
+  toast('Database imported: '+res.message);loadBackups();
 };
 
 let semanticInstalled=false;
