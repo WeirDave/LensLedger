@@ -3177,8 +3177,10 @@ class SearchHandler(BaseHTTPRequestHandler):
 <h3>Override rules</h3>
 <p>Route specific files to different destinations based on filename matching. For example, photos with &ldquo;Screenshot&rdquo; in the name could go to a Screenshots folder. Rules are checked in order; the first match wins.</p>
 <h3>Naming your folders</h3>
-<p>When a folder auto-import has filled is still named only for a date, the main page shows a notice with a few of the photos. <strong>Name folders</strong> opens the list described below. <strong>Not now</strong> hides the notice in that browser until auto-import fills another folder.</p>
-<p><strong>Name your folders</strong>, near the top of the Auto-import page, lists every folder still waiting for a name (up to 100), followed by the 20 most recently filled folders that have one, with a few photos from each and a <strong>View photos</strong> link for folders inside the open library. Type what the photos are and click <strong>Rename</strong>: <code>2026_08_28</code> becomes <code>2026_08_28 - Beach day</code>. Descriptions already used in the list are suggested as you type, which helps with an event that covers several days.</p>
+<p>When a folder auto-import has filled is still named only for a date, the main page shows a notice with a few of the photos. <strong>Name folders</strong> opens a naming window over the page. <strong>Not now</strong> hides the notice in that browser until auto-import fills another folder.</p>
+<p>The naming window shows up to 12 photos from the folder, its date and a box for the name. Type what the photos are and click <strong>Save name</strong>: <code>2026_08_28</code> becomes <code>2026_08_28 - Beach day</code>. When several folders are waiting, the button reads <strong>Save and next</strong> and <strong>Skip</strong> moves past a folder. Names used on nearby dates appear under the box, which helps with an event that covers several days.</p>
+<p>In the photo list, sorted by newest or oldest, each folder&rsquo;s photos sit under a heading with the folder&rsquo;s name and date. Clicking the heading shows only that folder. A folder that auto-import filled also has an <strong>Add a name</strong> or <strong>Rename</strong> button beside its heading.</p>
+<p><strong>Name your folders</strong>, near the top of the Auto-import page, shows the folders still waiting for a name (up to 100) as cards with an <strong>Add a name</strong> button, and a <strong>Name all</strong> button when there is more than one. The 20 most recently filled folders that have a name are listed under <strong>Other imported folders</strong>, each with <strong>Rename</strong> and, for folders inside the open library, <strong>View photos</strong>.</p>
 <ul>
 <li>The folder is renamed on disk. Tags, people, ratings, recognized text and scan results stay with the photos, and the folder&rsquo;s automatic tags follow the new name. Tags added to the folder by hand are kept.</li>
 <li>Later imports for the same date go into the renamed folder.</li>
@@ -3423,16 +3425,16 @@ class SearchHandler(BaseHTTPRequestHandler):
         ingest = settings.get("ingest", {})
         default_template = ingest.get("default_template", "{year}/{year}_{month}_{day}")
         page = f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Auto-import — {APP_NAME}</title><link rel="icon" href="/favicon.png?v={APP_VERSION}"><link rel="stylesheet" href="{asset_url('css/theme.css')}"><link rel="stylesheet" href="{asset_url('css/auto-import.css')}">
+<title>Auto-import — {APP_NAME}</title><link rel="icon" href="/favicon.png?v={APP_VERSION}"><link rel="stylesheet" href="{asset_url('css/theme.css')}"><link rel="stylesheet" href="{asset_url('css/auto-import.css')}"><link rel="stylesheet" href="{asset_url('css/folder-namer.css')}">
 <link rel="stylesheet" href="{asset_url('css/confirm-dialog.css')}"><script src="{asset_url('js/confirm-dialog.js')}"></script><script src="{asset_url('js/theme.js')}"></script></head><body {bootstrap_attr({"csrf": self.csrf_token, "ingest": ingest})}><header><button type="button" class="menu-toggle" id="menuToggle" aria-label="Open menu">☰</button><img src="/logo.png?v={APP_VERSION}" alt=""><div><h1>Auto-import photos</h1><p>Automatically sort new photos from a camera upload folder into your collection</p></div><span class="spacer"></span><button type="button" class="theme-toggle" aria-label="Toggle theme"></button><span class="version">v{APP_VERSION}</span></header>
 {nav_menu("auto-import", str(self.library_root))}
 <main>
 <section class="card"><h2>Status</h2>
 <div class="status-grid"><div><strong id="statusEnabled">—</strong><span>Pipeline</span></div><div><strong id="statImported">0</strong><span>Imported</span></div><div><strong id="statErrors">0</strong><span>Errors</span></div></div></section>
-<section class="card" id="foldersCard"><h2>Name your folders</h2><p>Folders that auto-import has added photos to, with those still named only for a date first. Describe the photos and click <strong>Rename</strong>; the description is added after the date. Later imports for the same date still go into the renamed folder.</p>
+<section class="card" id="foldersCard"><div class="card-head"><h2>Name your folders</h2><button type="button" id="nameAll" hidden></button></div>
+<p id="folderSummary">Loading…</p>
 <p class="folder-busy" id="folderBusy" hidden></p>
-<datalist id="folderDescriptions"></datalist>
-<div class="folder-list" id="folderList"><p class="log-empty">Loading…</p></div></section>
+<div class="folder-list" id="folderList"></div></section>
 <section class="card"><h2>Pipeline</h2><p>When enabled, the pipeline periodically checks the source folder for new photos and moves them into the destination folder, sorted by date.</p>
 <div class="toggle-row"><label class="toggle-switch"><input type="checkbox" id="ingestEnabled" {"checked" if ingest.get("enabled") else ""}><span class="slider"></span></label><label for="ingestEnabled">Enable auto-import pipeline</label></div>
 <div class="field"><label for="ingestSource">Source folder</label><input type="text" id="ingestSource" value="{html.escape(str(ingest.get('source_folder', '')))}" placeholder="e.g. C:\\Users\\you\\Dropbox\\Camera Uploads"><button type="button" class="secondary field-browse" id="browseIngestSource">Browse…</button></div>
@@ -3451,6 +3453,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <div class="actions-bar"><button type="button" class="secondary" id="runNow">Run now</button><button type="button" id="saveConfig">Save configuration</button></div>
 </main>
 <div class="toast" id="toast"></div>
+<script src="{asset_url('js/folder-namer.js')}" defer></script>
 <script src="{asset_url('js/auto-import.js')}" defer></script>
 </body></html>"""
         self.send_html(page)
@@ -3574,7 +3577,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                 thumbnails: list[int] = []
                 if relative and con is not None:
                     thumbnails = [int(row[0]) for row in con.execute(
-                        "SELECT id FROM assets WHERE folder=? AND in_review_bin=0 ORDER BY filename LIMIT 6",
+                        "SELECT id FROM assets WHERE folder=? AND in_review_bin=0 ORDER BY filename LIMIT 12",
                         (relative,),
                     )]
                 folders.append({
@@ -4433,7 +4436,7 @@ class SearchHandler(BaseHTTPRequestHandler):
             '<div class="folder-notice" id="folderNotice" role="status" hidden>'
             '<div class="folder-notice-photos" id="folderNoticePhotos"></div>'
             '<span class="folder-notice-text" id="folderNoticeText"></span>'
-            '<a class="button" href="/auto-import#foldersCard">Name folders</a>'
+            '<button type="button" id="folderNoticeName">Name folders</button>'
             '<button type="button" class="secondary" id="folderNoticeLater" '
             'title="Hide this until auto-import fills another folder">Not now</button></div>'
         )
@@ -4504,7 +4507,7 @@ class SearchHandler(BaseHTTPRequestHandler):
         )
         viewer_hidden_class = " viewer-hidden" if gallery_mode else ""
         page = f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{"People Index — " if gallery_mode else ""}{APP_NAME} v{APP_VERSION}</title><link rel="icon" href="/favicon.png?v={APP_VERSION}"><link rel="stylesheet" href="{asset_url('css/theme.css')}"><link rel="stylesheet" href="{asset_url('css/person-picker.css')}"><link rel="stylesheet" href="{asset_url('css/viewer.css')}">
+<title>{"People Index — " if gallery_mode else ""}{APP_NAME} v{APP_VERSION}</title><link rel="icon" href="/favicon.png?v={APP_VERSION}"><link rel="stylesheet" href="{asset_url('css/theme.css')}"><link rel="stylesheet" href="{asset_url('css/person-picker.css')}"><link rel="stylesheet" href="{asset_url('css/viewer.css')}"><link rel="stylesheet" href="{asset_url('css/folder-namer.css')}">
 <link rel="stylesheet" href="{asset_url('css/confirm-dialog.css')}"><script src="{asset_url('js/confirm-dialog.js')}"></script><script src="{asset_url('js/theme.js')}"></script></head><body class="{body_class}" {bootstrap_attr({
             "items": items, "personDirectory": people_directory, "csrf": self.csrf_token,
             "currentLibrary": str(self.library_root), "viewedPersonId": person_id,
@@ -4542,6 +4545,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <div class="modal-backdrop" id="modalBackdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="modal-head"><h2 id="modalTitle"></h2><button type="button" class="modal-close" id="modalClose">Close</button></div><div id="modalBody"></div></section></div>
 <script src="{asset_url('js/person-picker.js')}" defer></script>
 <script src="{asset_url('js/release-changelog.js')}" defer></script>
+<script src="{asset_url('js/folder-namer.js')}" defer></script>
 <script src="{asset_url('js/viewer.js')}" defer></script></body></html>"""
         self.send_html(page)
 

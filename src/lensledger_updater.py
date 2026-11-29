@@ -55,6 +55,7 @@ REQUIRED_FILES = {
     "web/js/group-manager.js", "web/js/leaflet.js", "web/js/lightbox-zoom.js", "web/js/manual.js",
     "web/js/person-picker.js", "web/js/publish.js", "web/js/reconnect.js", "web/js/set-aside.js",
     "web/js/settings.js", "web/js/theme.js", "web/js/three-min.js",
+    "web/css/folder-namer.css", "web/js/folder-namer.js",
 }
 FORBIDDEN_ROOT_NAMES = {
     ".git", "Face Data", "Libraries", "Metadata Backups", "Database Backups",

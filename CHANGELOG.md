@@ -6,6 +6,13 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.60.0 — 2026-11-29
+
+- The photo list gained a heading above each folder's photos when sorted by newest or oldest. Clicking a heading showed only that folder.
+- Folders filled by auto-import gained an **Add a name** or **Rename** button beside their heading.
+- **Name folders** opened a naming window over the main page, with larger previews, one name box, names used on nearby dates, and **Save and next** to step through several folders.
+- The **Name your folders** card on the Auto-import page showed folders waiting for a name as photo cards and collapsed the others under **Other imported folders**.
+
 ## 1.59.1 — 2026-11-29
 
 - Running the test suite no longer added lines to the LensLedger log in the user's own data folder. Every test file used a temporary data folder, which was removed when the run ended. LensLedger itself was unchanged.

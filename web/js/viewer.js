@@ -495,7 +495,7 @@ function inResults(){return document.body.classList.contains('results-mode')}
 let resultsScroll=0;
 function showViewer(){if(!inResults())return;const f=$('filmstrip');resultsScroll=f.scrollTop;document.body.classList.remove('results-mode');f.scrollTop=0;if(filmstripObserver)observeFilmstripEnd()}
 function showResults(){if(inResults()||!$('filmstrip'))return;document.body.classList.add('results-mode');$('sidebar').classList.remove('open');$('sidebarBackdrop').classList.remove('open');const f=$('filmstrip');f.scrollLeft=0;f.scrollTop=resultsScroll;requestAnimationFrame(()=>{f.scrollTop=resultsScroll;document.querySelector('.thumb.active')?.scrollIntoView({block:'nearest'});if(filmstripObserver)observeFilmstripEnd()})}
-document.addEventListener('keydown',e=>{if(e.key!=='Escape'||inResults()||document.body.classList.contains('people-gallery-mode'))return;if(['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)||e.target.isContentEditable)return;if(document.querySelector('.modal-backdrop.open,.menu-panel.open,.date-popover.open,.help-popover.open,.group-tag-dropdown.open,.sidebar.open,.lightbox.open'))return;if(batchSelected.size)return;showResults()},true);
+document.addEventListener('keydown',e=>{if(e.key!=='Escape'||inResults()||document.body.classList.contains('people-gallery-mode'))return;if(['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)||e.target.isContentEditable)return;if(document.querySelector('dialog[open],.modal-backdrop.open,.menu-panel.open,.date-popover.open,.help-popover.open,.group-tag-dropdown.open,.sidebar.open,.lightbox.open'))return;if(batchSelected.size)return;showResults()},true);
 function buildThumb(item){const b=document.createElement('button');b.className='thumb';b.dataset.id=item.id;b.title=item.filename;b.onclick=e=>{
   if(e.ctrlKey||e.metaKey){
     e.preventDefault();toggleBatchSelect(Number(item.id),b);lastClickedThumbIndex=items.findIndex(x=>Number(x.id)===Number(item.id));return;
@@ -518,7 +518,54 @@ let filmstripObserver=null;
 function pageParams(page){const params=new URLSearchParams(location.search);params.delete('selected');params.set('page',page);return params}
 function observeFilmstripEnd(){const f=$('filmstrip');if(filmstripObserved){filmstripObserver.unobserve(filmstripObserved);filmstripObserved=null}if(!filmstripHasMore)return;const thumbs=f.querySelectorAll('.thumb');const last=thumbs[thumbs.length-1];if(last){filmstripObserved=last;filmstripObserver.observe(last)}}
 async function loadMoreFilmstripItems(){if(filmstripLoading||!filmstripHasMore)return;filmstripLoading=true;try{const response=await fetch('/api/library/items?'+pageParams(filmstripPage+1));const data=await response.json();if(!response.ok)throw new Error(data.error||'Could not load more photos');filmstripPage+=1;filmstripHasMore=!!data.has_more;const f=$('filmstrip');data.items.forEach(item=>{items.push(item);f.append(buildThumb(item))});markSets();observeFilmstripEnd()}catch(e){setStatus(e.message,true)}finally{filmstripLoading=false}}
-function markSets(){const f=$('filmstrip');f.querySelectorAll('.set-divider').forEach(d=>d.remove());const byId=new Map(items.map(x=>[String(x.id),x]));let previous=null,position=0;const counts=new Map();items.forEach(x=>{if(x.set)counts.set(x.set,(counts.get(x.set)||0)+1)});f.querySelectorAll('.thumb').forEach(thumb=>{const item=byId.get(thumb.dataset.id);if(!item||!item.set){thumb.removeAttribute('data-set-pos');previous=null;return}if(!previous||previous.set!==item.set){position=0;if(previous){const d=document.createElement('div');d.className='set-divider';d.setAttribute('aria-hidden','true');thumb.before(d)}}position+=1;thumb.dataset.setPos=position+' of '+counts.get(item.set);previous=item})}
+function markSets(){const f=$('filmstrip');f.querySelectorAll('.set-divider').forEach(d=>d.remove());const byId=new Map(items.map(x=>[String(x.id),x]));let previous=null,position=0;const counts=new Map();items.forEach(x=>{if(x.set)counts.set(x.set,(counts.get(x.set)||0)+1)});f.querySelectorAll('.thumb').forEach(thumb=>{const item=byId.get(thumb.dataset.id);if(!item||!item.set){thumb.removeAttribute('data-set-pos');previous=null;return}if(!previous||previous.set!==item.set){position=0;if(previous){const d=document.createElement('div');d.className='set-divider';d.setAttribute('aria-hidden','true');thumb.before(d)}}position+=1;thumb.dataset.setPos=position+' of '+counts.get(item.set);previous=item});markFolders()}
+// The grid is split by folder when it is in date order, so each folder's photos
+// sit under a heading. Other orders mix folders too much for headings to help.
+let importedFolders=[];
+function gridShowsFolders(){const query=LL.query||{};return ['newest','oldest'].includes(query.sort)&&!['duplicates','similar','semantic'].includes(query.scope)}
+function buildFolderHeader(path){
+  const text=folderTitle(path);
+  const header=document.createElement('div');header.className='folder-header';
+  const heading=document.createElement('h2');
+  if(path&&path!=='.'){
+    const link=document.createElement('a');link.href='/?folder='+encodeURIComponent(path);link.textContent=text.title;link.title='Show only the photos in '+path;
+    heading.append(link);
+  }else heading.textContent=text.title;
+  header.append(heading);
+  if(text.note){const note=document.createElement('span');note.textContent=text.note;header.append(note)}
+  const folder=importedFolders.find(f=>f.library_folder===path);
+  if(folder){
+    const waiting=folder.waiting!==null&&!folder.waiting_error;
+    const name=document.createElement('button');name.type='button';name.className=folder.needs_name?'folder-name-button':'secondary folder-name-button';
+    name.textContent=waiting?'New name pending':folder.description?'Rename':'Add a name';
+    name.onclick=()=>nameFolders([folder]);
+    header.append(name);
+  }
+  return header;
+}
+function markFolders(){
+  const f=$('filmstrip');f.querySelectorAll('.folder-header').forEach(h=>h.remove());
+  if(!gridShowsFolders())return;
+  const byId=new Map(items.map(x=>[String(x.id),x]));let previous=null;
+  f.querySelectorAll('.thumb').forEach(thumb=>{const item=byId.get(thumb.dataset.id);if(!item||item.folder===previous)return;previous=item.folder;thumb.before(buildFolderHeader(item.folder))});
+}
+async function nameFolders(queue){
+  const saved=await openFolderNamer({folders:importedFolders,queue,csrf});
+  if(!saved.length)return;
+  const params=new URLSearchParams(location.search);
+  for(const entry of saved){
+    const old=entry.folder.library_folder;
+    if(entry.waiting||!old)continue;
+    const renamed=old.slice(0,old.lastIndexOf('/')+1)+entry.name;
+    // A page narrowed to the old name would come up empty after a reload.
+    if(params.get('folder')===old){params.set('folder',renamed);location.search=params;return}
+    items.forEach(item=>{if(item.folder===old||item.folder.startsWith(old+'/'))item.folder=renamed+item.folder.slice(old.length)});
+  }
+  const toast=$('toast');toast.textContent=folderRenameMessage(saved);toast.classList.add('visible');setTimeout(()=>toast.classList.remove('visible'),6000);
+  await checkUnnamedFolders();
+  markFolders();
+  if(!inResults()&&selectedId)selectAsset(selectedId);
+}
 function renderFilmstrip(){const f=$('filmstrip');if(!items.length){f.replaceChildren(Object.assign(document.createElement('div'),{className:'filmstrip-empty',textContent:'No photos match this search.'}));return}f.replaceChildren(...items.map(buildThumb));markSets();filmstripObserver=new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting))loadMoreFilmstripItems()},{root:f,rootMargin:'600px 400px 600px 0px'});observeFilmstripEnd()}
 function enableFilmstripArrows(){const f=$('filmstrip'),left=$('filmArrowLeft'),right=$('filmArrowRight');if(!f||!left||!right)return;const update=()=>{const max=f.scrollWidth-f.clientWidth;left.hidden=inResults()||f.scrollLeft<=1;right.hidden=inResults()||(f.scrollLeft>=max-1&&!filmstripHasMore)};const scrollByPage=dir=>f.scrollBy({left:dir*Math.max(f.clientWidth*.8,150),behavior:'smooth'});left.onclick=()=>scrollByPage(-1);right.onclick=()=>scrollByPage(1);f.addEventListener('scroll',update,{passive:true});new ResizeObserver(update).observe(f);new MutationObserver(update).observe(f,{childList:true});new MutationObserver(update).observe(document.body,{attributes:true,attributeFilter:['class']});update()}
 function enableFilmstripDrag(){const f=$('filmstrip');let active=false,startX=0,startScroll=0,moved=false,suppressClick=false,pointerId=null;f.addEventListener('pointerdown',e=>{if(inResults()||e.button!==0||e.target.closest('a'))return;active=true;moved=false;pointerId=e.pointerId;startX=e.clientX;startScroll=f.scrollLeft});f.addEventListener('pointermove',e=>{if(!active||e.pointerId!==pointerId)return;const delta=e.clientX-startX;if(!moved&&Math.abs(delta)>5){moved=true;f.classList.add('dragging');f.setPointerCapture(pointerId)}if(moved){f.scrollLeft=startScroll-delta;e.preventDefault()}});f.addEventListener('pointerup',e=>{if(!active||e.pointerId!==pointerId)return;suppressClick=moved;active=false;f.classList.remove('dragging');if(f.hasPointerCapture(pointerId))f.releasePointerCapture(pointerId);pointerId=null;if(suppressClick)setTimeout(()=>suppressClick=false,0)});f.addEventListener('pointercancel',()=>{active=false;moved=false;suppressClick=false;f.classList.remove('dragging');pointerId=null});f.addEventListener('click',e=>{if(!suppressClick)return;suppressClick=false;e.preventDefault();e.stopPropagation()},true)}
@@ -552,14 +599,24 @@ function foldersPutOff(){
   try{const saved=JSON.parse(localStorage.getItem(FOLDERS_PUT_OFF_KEY));return Array.isArray(saved)?saved:[]}catch(e){return[]}
 }
 async function checkUnnamedFolders(){
-  const notice=document.getElementById('folderNotice');
-  if(!notice)return;
   let folders;
   try{folders=(await fetch('/api/ingest/folders',{cache:'no-store'}).then(r=>r.json())).folders}catch(e){return}
   if(!folders)return;
+  // Headings are redrawn only when a folder changes, so a button keeps focus.
+  const changed=JSON.stringify(folders)!==JSON.stringify(importedFolders);
+  importedFolders=folders;
+  if(changed)markFolders();
+  const notice=document.getElementById('folderNotice');
+  if(!notice)return;
   const putOff=foldersPutOff();
   const unnamed=folders.filter(f=>f.needs_name&&!putOff.includes(f.path));
   notice.hidden=!unnamed.length;
+  document.getElementById('folderNoticeName').onclick=()=>nameFolders(unnamed);
+  document.getElementById('folderNoticeLater').onclick=()=>{
+    const stillListed=putOff.filter(path=>folders.some(f=>f.path===path));
+    try{localStorage.setItem(FOLDERS_PUT_OFF_KEY,JSON.stringify([...stillListed,...unnamed.map(f=>f.path)]))}catch(e){}
+    notice.hidden=true;
+  };
   // Up to six photos, one from each folder in turn.
   const photos=[];
   for(let turn=0;turn<6;turn++)for(const f of unnamed)if(turn<f.thumbnails.length&&photos.length<6)photos.push(f.thumbnails[turn]);
@@ -572,11 +629,6 @@ async function checkUnnamedFolders(){
   document.getElementById('folderNoticePhotos').replaceChildren(...photos.map(id=>{
     const img=document.createElement('img');img.src='/thumb?id='+Number(id)+'&size=160';img.alt='';return img;
   }));
-  document.getElementById('folderNoticeLater').onclick=()=>{
-    const stillListed=putOff.filter(path=>folders.some(f=>f.path===path));
-    try{localStorage.setItem(FOLDERS_PUT_OFF_KEY,JSON.stringify([...stillListed,...unnamed.map(f=>f.path)]))}catch(e){}
-    notice.hidden=true;
-  };
 }
 checkUnnamedFolders();setInterval(checkUnnamedFolders,20000);
 function checkServerVersion(){

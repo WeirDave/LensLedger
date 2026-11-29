@@ -101,28 +101,26 @@ async function refreshStatus(){
 
 let folders=[];
 let folderData='';
-let foldersBusy='';
+let namedOpen=false;
 let folderTimer=null;
-const folderDrafts={};
 
 async function loadFolders(){
   try{
     const res=await fetch('/api/ingest/folders',{cache:'no-store'});
     const data=await res.json();
     if(!data.folders)return;
-    foldersBusy=data.busy||'';
-    // Redrawn only when something changed, so typing is not interrupted.
+    const busy=data.busy||'';
+    // Redrawn only when something changed, so focus is not lost.
     const next=JSON.stringify(data.folders);
     const waited=folders.filter(isWaiting).length;
     if(next!==folderData){folderData=next;folders=data.folders;renderFolders();}
     const waiting=folders.filter(isWaiting).length;
     if(waiting<waited)loadLog();
     const notice=$('folderBusy');
-    notice.hidden=!foldersBusy;
-    notice.textContent=foldersBusy?'LensLedger is busy with '+foldersBusy+'. A name entered now is saved and applied when that has finished.':'';
-    updateRenameButtons();
+    notice.hidden=!busy;
+    notice.textContent=busy?'LensLedger is busy with '+busy+'. A name entered now is saved and applied when that has finished.':'';
     clearTimeout(folderTimer);
-    if(foldersBusy||waiting)folderTimer=setTimeout(loadFolders,5000);
+    if(busy||waiting)folderTimer=setTimeout(loadFolders,5000);
   }catch(e){}
 }
 
@@ -139,58 +137,69 @@ function waitingNote(folder){
     +(folder.waiting_error?'Dismiss':'Cancel')+'</button></div>';
 }
 
+function thumbnail(id,size){return '<img src="/thumb?id='+Number(id)+'&amp;size='+size+'" alt="" loading="lazy">';}
+
+function viewLink(folder){
+  return folder.library_folder?'<a href="/?folder='+encodeURIComponent(folder.library_folder)+'">View photos</a>':'';
+}
+
+function nameButton(folder,label,secondary){
+  return '<button type="button" class="name-folder'+(secondary?' secondary':'')+'" data-path="'+esc(folder.path)+'">'+label+'</button>';
+}
+
+function folderTile(folder){
+  const shown=folder.thumbnails.slice(0,4);
+  const cover=shown.length
+    ?shown.map(id=>thumbnail(id,320)).join('')
+    :'<span>'+(folder.library_folder?'Previews appear after these photos are scanned.':'No previews')+'</span>';
+  const when=folder.imported_at?' · imported '+new Date(folder.imported_at).toLocaleDateString():'';
+  return '<article class="folder-tile">'
+    +'<button type="button" class="folder-cover name-folder count-'+shown.length+'" data-path="'+esc(folder.path)+'" aria-label="Name '+esc(folder.display)+'">'+cover+'</button>'
+    +'<div class="folder-tile-text" title="'+esc(folder.display)+'"><strong>'+esc(folderDateInWords(folder.base)||folder.base)+'</strong>'
+    +'<span>'+esc(folderPhotoCount(folder)+when)+'</span></div>'
+    +'<div class="folder-tile-actions">'+nameButton(folder,folder.waiting===null?'Add a name':'Change name',folder.waiting!==null)+viewLink(folder)+'</div>'
+    +waitingNote(folder)+'</article>';
+}
+
+function folderRow(folder){
+  const text=folderTitle(folder.display);
+  const cover=folder.thumbnails.length?thumbnail(folder.thumbnails[0],160):'<span class="folder-row-blank"></span>';
+  return '<div class="folder-row">'+cover
+    +'<div class="folder-row-text" title="'+esc(folder.display)+'"><strong>'+esc(text.title)+'</strong>'
+    +'<span>'+esc([text.note,folderPhotoCount(folder)].filter(Boolean).join(' · '))+'</span></div>'
+    +viewLink(folder)+nameButton(folder,'Rename',true)+'</div>';
+}
+
 function renderFolders(){
-  const el=$('folderList');
-  const focused=el.contains(document.activeElement)?document.activeElement:null;
-  const focus=focused&&focused.tagName==='INPUT'?{path:focused.dataset.path,at:focused.selectionStart}:null;
-  $('folderDescriptions').innerHTML=[...new Set(folders.map(f=>f.description).filter(Boolean))]
-    .map(d=>'<option value="'+esc(d)+'"></option>').join('');
-  if(!folders.length){el.innerHTML='<p class="log-empty">No folders yet. A folder appears here once auto-import adds photos to it.</p>';return;}
-  el.innerHTML=folders.map((f,i)=>{
-    const value=f.path in folderDrafts?folderDrafts[f.path]:f.waiting??f.description;
-    const when=f.imported_at?' · imported '+new Date(f.imported_at).toLocaleDateString():'';
-    let thumbs=f.thumbnails.map(id=>'<img src="/thumb?id='+Number(id)+'&amp;size=160" alt="" loading="lazy">').join('');
-    if(thumbs)thumbs='<div class="folder-thumbs">'+thumbs+'</div>';
-    else if(f.library_folder)thumbs='<p class="folder-meta">Previews appear after these photos are scanned.</p>';
-    const view=f.library_folder?'<a href="/?folder='+encodeURIComponent(f.library_folder)+'">View photos</a>':'';
-    return '<div class="folder-item'+(f.description?'':' unnamed')+'">'
-      +'<div class="folder-head"><span class="folder-path">'+esc(f.display)+'</span>'
-      +'<span class="folder-meta">'+Number(f.items)+(f.items===1?' item':' items')+esc(when)+'</span>'+view+'</div>'
-      +thumbs
-      +'<form class="folder-rename" data-idx="'+i+'"><label for="folderName'+i+'">'+esc(f.base)+' -</label>'
-      +'<input type="text" id="folderName'+i+'" list="folderDescriptions" maxlength="100" autocomplete="off" placeholder="What are these photos?" data-path="'+esc(f.path)+'" value="'+esc(value)+'">'
-      +'<button type="submit">Rename</button></form>'+waitingNote(f)+'</div>';
-  }).join('');
-  if(focus){
-    const input=[...el.querySelectorAll('input')].find(x=>x.dataset.path===focus.path);
-    if(input){input.focus();input.setSelectionRange(focus.at,focus.at);}
-  }
+  const pending=folders.filter(f=>f.needs_name||f.waiting!==null);
+  const named=folders.filter(f=>!pending.includes(f));
+  const unnamed=folders.filter(f=>f.needs_name).length;
+  const all=$('nameAll');
+  all.hidden=unnamed<2;
+  all.textContent='Name all '+unnamed;
+  $('folderSummary').textContent=!folders.length
+    ?'No folders yet. A folder appears here once auto-import adds photos to it.'
+    :unnamed===0?'No folder is waiting for a name.'
+    :unnamed===1?'1 folder needs a name.':unnamed+' folders need a name.';
+  $('folderList').innerHTML=(pending.length?'<div class="folder-tiles">'+pending.map(folderTile).join('')+'</div>':'')
+    +(named.length?'<details class="folder-named"'+(namedOpen?' open':'')+'><summary>Other imported folders ('+named.length+')</summary>'
+      +'<div class="folder-rows">'+named.map(folderRow).join('')+'</div></details>':'');
+  const details=$('folderList').querySelector('details');
+  if(details)details.addEventListener('toggle',()=>{namedOpen=details.open;});
 }
 
-function updateRenameButtons(){
-  document.querySelectorAll('.folder-rename').forEach(form=>{
-    const folder=folders[Number(form.dataset.idx)];
-    // Nothing to send when the box already holds the current or waiting name.
-    form.querySelector('button').disabled=!folder
-      ||form.querySelector('input').value.trim()===(isWaiting(folder)?folder.waiting:folder.description);
-  });
-}
-
-async function renameFolder(form){
-  const folder=folders[Number(form.dataset.idx)];
-  const button=form.querySelector('button');
-  if(!folder||button.disabled)return;
-  button.disabled=true;
-  try{
-    const res=await post('/api/ingest/rename-folder',{path:folder.path,description:form.querySelector('input').value});
-    if(res.error){toast(res.error,true);}
-    else{
-      delete folderDrafts[folder.path];
-      folderData='';
-      toast(res.waiting?'Saved. The folder will be renamed when the current work has finished.':'Folder renamed to '+res.name);
-      loadLog();
-    }
-  }catch(e){toast('Rename failed: '+e.message,true);}
+// An unnamed folder starts a run through all of them; any other is on its own.
+async function nameFolders(path){
+  const unnamed=folders.filter(f=>f.needs_name);
+  const start=path?folders.find(f=>f.path===path):unnamed[0];
+  if(!start)return;
+  const at=unnamed.indexOf(start);
+  const queue=at<0?[start]:[...unnamed.slice(at),...unnamed.slice(0,at)];
+  const saved=await openFolderNamer({folders,queue,csrf});
+  if(!saved.length)return;
+  toast(folderRenameMessage(saved));
+  folderData='';
+  loadLog();
   await loadFolders();
 }
 
@@ -198,7 +207,6 @@ async function cancelRename(path){
   try{
     const res=await post('/api/ingest/cancel-rename',{path});
     if(res.error){toast(res.error,true);return;}
-    delete folderDrafts[path];
     folderData='';
   }catch(e){toast('Cancel failed: '+e.message,true);}
   await loadFolders();
@@ -259,15 +267,12 @@ document.querySelectorAll('[data-panel]').forEach(b=>b.onclick=()=>{document.get
 document.getElementById('aboutClose').onclick=document.getElementById('aboutOverlay').onclick=function(e){if(e.target===this||e.target.id==='aboutClose')document.getElementById('aboutOverlay').classList.remove('open')};
 
 $('templateInput').addEventListener('input',updatePreview);
-$('folderList').addEventListener('input',e=>{
-  if(e.target.tagName!=='INPUT')return;
-  folderDrafts[e.target.dataset.path]=e.target.value;
-  updateRenameButtons();
-});
-$('folderList').addEventListener('submit',e=>{e.preventDefault();renameFolder(e.target);});
 $('folderList').addEventListener('click',e=>{
+  const name=e.target.closest('.name-folder');
+  if(name)nameFolders(name.dataset.path);
   if(e.target.classList.contains('cancel-rename'))cancelRename(e.target.dataset.path);
 });
+$('nameAll').addEventListener('click',()=>nameFolders());
 
 updatePreview();
 renderRules();

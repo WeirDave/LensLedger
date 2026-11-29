@@ -343,7 +343,9 @@ class RenameRequestTests(ImportedFolderCase):
         self.assertEqual(folder["library_folder"], "2026/2026_03_14")
         self.assertEqual(len(folder["thumbnails"]), 2)
         with urllib.request.urlopen(self.base_url + "/auto-import", timeout=10) as response:
-            self.assertIn('id="folderList"', response.read().decode("utf-8"))
+            page = response.read().decode("utf-8")
+        self.assertIn('id="folderList"', page)
+        self.assertLess(page.index("js/folder-namer.js"), page.index("js/auto-import.js"))
 
     def test_a_folder_is_named_renamed_and_cleared(self):
         (folder,) = self.get_folders()["folders"]
@@ -385,7 +387,9 @@ class RenameRequestTests(ImportedFolderCase):
             return response.read().decode("utf-8")
 
     def test_the_main_page_can_say_a_folder_needs_a_name(self):
-        self.assertIn('href="/auto-import#foldersCard"', self.main_page())
+        page = self.main_page()
+        self.assertIn('id="folderNoticeName"', page)
+        self.assertLess(page.index("js/folder-namer.js"), page.index("js/viewer.js"))
         self.assertNotIn('id="folderNotice"', self.main_page("?scope=people"))
         (folder,) = self.get_folders()["folders"]
         self.assertTrue(folder["needs_name"])

@@ -1,0 +1,27 @@
+.folder-namer{width:min(760px,calc(100vw - 24px));max-height:calc(100vh - 24px);padding:20px;background:var(--modal-bg);color:var(--modal-text);border:1px solid var(--modal-border);border-radius:14px;box-shadow:var(--shadow-lg,0 12px 40px rgba(0,0,0,.45))}
+.folder-namer[open]{display:flex;flex-direction:column;gap:14px}
+.folder-namer::backdrop{background:rgba(10,8,6,.72)}
+.folder-namer-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.folder-namer-step{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--accent-text)}
+.folder-namer h2{margin:0;font-size:21px;line-height:1.25;color:var(--text)}
+.folder-namer p{margin:0}
+.folder-namer-meta{margin-top:3px;font-size:12.5px;color:var(--text-secondary);overflow-wrap:anywhere}
+.folder-namer .folder-namer-close{flex:0 0 auto;width:34px;height:34px;padding:0;font-size:20px;line-height:1}
+.folder-namer-photos{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;min-height:120px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--border) transparent;flex:0 1 auto}
+.folder-namer-photos img{width:100%;max-width:340px;aspect-ratio:4/3;object-fit:cover;border-radius:8px;background:var(--input-bg)}
+.folder-namer-photos img:only-child{justify-self:center}
+.folder-namer-form{display:grid;gap:8px;flex:0 0 auto}
+.folder-namer-form label{font-size:14px;font-weight:700;color:var(--text)}
+.folder-namer-form input{width:100%;min-width:0;padding:11px 13px;font-size:16px;border:1px solid var(--field-border);border-radius:8px;background:var(--input-bg);color:var(--text)}
+.folder-namer-form input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.folder-namer-result{font-size:12px;color:var(--text-secondary);overflow-wrap:anywhere}
+.folder-namer-suggestions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.folder-namer-suggestions:empty{display:none}
+.folder-namer-suggestions .folder-namer-meta{margin:0}
+.folder-namer .folder-namer-chip{max-width:100%;padding:6px 12px;border:1px solid var(--border);border-radius:999px;font-size:12.5px;font-weight:600;overflow-wrap:anywhere;text-align:left}
+.folder-namer .folder-namer-error{padding:8px 10px;border:1px solid var(--danger);border-radius:8px;font-size:13px;color:var(--text)}
+.folder-namer .folder-namer-error[hidden]{display:none}
+.folder-namer-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:6px}
+.folder-namer-actions button{min-height:42px;padding:8px 18px;font-size:14px}
+.folder-namer-view{margin-right:auto;font-size:13px;font-weight:650;color:var(--accent-text)}
+@media(max-width:560px){.folder-namer{padding:14px}.folder-namer-photos{grid-template-columns:repeat(2,minmax(0,1fr))}.folder-namer-photos img:only-child{grid-column:1/-1}.folder-namer-actions{flex-wrap:wrap}.folder-namer-view{flex-basis:100%}}
