@@ -140,6 +140,10 @@ body.results-mode .folder-header:first-child{margin-top:0;padding-top:0;border-t
 .folder-header .folder-name-button{padding:4px 11px;font-size:12px}
 body.results-mode .set-divider{grid-column:1/-1;flex:none;width:auto;height:4px;margin:6px 0}
 body.results-mode .filmstrip-empty{grid-column:1/-1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;min-height:50vh;color:var(--text-secondary);font-size:18px}
+.show-rest{flex:none;display:flex;align-items:center;gap:12px;padding:0 8px;cursor:default}
+.show-rest button{white-space:nowrap}
+body:not(.results-mode) .show-rest span{display:none}
+body.results-mode .show-rest{grid-column:1/-1;flex-wrap:wrap;justify-content:center;padding:18px 0 4px;color:var(--text-secondary);font-size:15px}
 body.results-mode .batch-bar{bottom:16px}
 @media(max-width:768px){
 .search-field{flex:1 1 100%;max-width:none}

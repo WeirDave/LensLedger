@@ -117,6 +117,7 @@ from semantic_index import (
     is_available as semantic_is_available,
     model_cache_info as semantic_model_cache_info,
     search as semantic_search,
+    strong_matches as semantic_strong,
     status as semantic_status,
 )
 from xmp_sidecar import SidecarRefused, is_lensledger_sidecar, write_sidecar
@@ -3227,6 +3228,9 @@ class SearchHandler(BaseHTTPRequestHandler):
 <li><strong>Needs tags</strong> &mdash; photos that have no tags yet, newest first. Text typed in the search field narrows the list by file or folder name. Folder-derived and hidden tags do not count as tags. The <strong>N need tags</strong> button in the header (for example &ldquo;11 need tags&rdquo;) opens the same list; it is hidden when every photo has tags.</li>
 <li><strong>Exact duplicates</strong> &mdash; photos stored more than once, byte for byte. Each set of copies sits together in the filmstrip, likely original first; a bar separates the sets and each photo is labelled with its place in its set, such as "1 of 2", and shows its folder and file size. Ctrl+click the extra copies and choose <strong>Trash selected</strong> to move them to the review bin, or choose <strong>Keep best copies</strong> at the top of the page: it shows how many sets and how much space are involved, keeps the photo listed first in each set, and moves the other copies to the review bin, where each can be put back. Ratings, tags, subjects, notes and confirmed people on the other copies, and the tags their folders gave them, are copied onto the photo that stays. The sets are remembered between visits and only recalculated when the library changes. Also in the menu as <strong>Duplicate photos</strong>.</li>
 </ul>
+<h3>Strong matches in Meaning (AI) search</h3>
+<p>A <strong>Meaning (AI)</strong> search lists only the photos that match the description strongly. <strong>Show the rest</strong>, at the end of the results, adds every other photo, closest first. When nothing matches strongly, the page says so and offers the same button. A new search starts with the strong matches again.</p>
+<p>The model decides what counts as strong. A small or partly hidden subject can be left behind the button, and a wrong photo can appear above it. Broad words such as &ldquo;outdoors&rdquo; or &ldquo;night&rdquo; often have few strong matches.</p>
 <h3>Sorting</h3>
 <ul>
 <li><strong>Best match</strong> &mdash; relevance ranking (with &ldquo;Everything&rdquo; scope)</li>
@@ -4084,7 +4088,7 @@ class SearchHandler(BaseHTTPRequestHandler):
         return query, selected_date, scope, person_id, sort, page_number, near_point, min_rating
 
     def fetch_matching_photos(self, con, query, selected_date, scope, person_id, sort, page_number, near_point=None,
-                              min_rating=0, filters=None):
+                              min_rating=0, filters=None, meaning=None):
         """Fetch one page of matching photos for the image/context/all/
         semantic scopes, or a specific person's confirmed photos.
 
@@ -4096,6 +4100,10 @@ class SearchHandler(BaseHTTPRequestHandler):
 
         Returns (items, total, corrected_selected_date): an unparsable date
         is dropped rather than rejected outright, same as the full page.
+
+        Meaning search lists only strong matches unless ``meaning["rest"]`` is
+        set, and reports in ``meaning`` how many are strong and how many are
+        left out.
         """
         clauses = ["a.in_review_bin=0"]
         values: list[object] = []
@@ -4164,28 +4172,28 @@ class SearchHandler(BaseHTTPRequestHandler):
         if scope == "semantic":
             if not query:
                 return [], 0, selected_date
+            meaning = {} if meaning is None else meaning
             coverage = semantic_status(type(self).db_path)
-            total = int(coverage["indexed"])
-            if len(clauses) > 1:
-                # Narrowed by a date, rating, person or other filter: rank every
-                # indexed photo, keep those that pass, then page what is left.
-                chosen_people = filters.people if filters else []
-                encoder = semantic_search_encoder(str(coverage["model"])) if chosen_people else None
-                everything = semantic_search(type(self).db_path, query, max(total, 1), 0, encoder=encoder)
-                passing = keep_matching_ids(con, [asset_id for asset_id, _score in everything],
-                                            base_where, values)
-                kept = [(asset_id, score) for asset_id, score in everything if asset_id in passing]
-                if chosen_people:
-                    # With people chosen, a photo also scores by how well their
-                    # faces match (a beard, a bald head), not only the whole frame.
-                    kept = semantic_blend_person_faces(type(self).db_path, query, kept, chosen_people,
-                                                       encoder=encoder)
-                narrowed = [asset_id for asset_id, _score in kept]
-                total = len(narrowed)
-                ranked_ids = narrowed[(page_number - 1) * PAGE_SIZE:page_number * PAGE_SIZE]
-            else:
-                ranked = semantic_search(type(self).db_path, query, PAGE_SIZE, (page_number - 1) * PAGE_SIZE)
-                ranked_ids = [asset_id for asset_id, _score in ranked]
+            chosen_people = filters.people if filters else []
+            encoder = semantic_search_encoder(str(coverage["model"])) if chosen_people else None
+            # Rank every indexed photo, keep those that pass the date, rating,
+            # person and other filters, put the strong matches first, then page.
+            everything = semantic_search(type(self).db_path, query, max(int(coverage["indexed"]), 1), 0,
+                                         encoder=encoder)
+            passing = keep_matching_ids(con, [asset_id for asset_id, _score in everything], base_where, values)
+            kept = [(asset_id, score) for asset_id, score in everything if asset_id in passing]
+            strong = semantic_strong(type(self).db_path, query, kept, encoder=encoder, person_ids=chosen_people)
+            if chosen_people:
+                # With people chosen, a photo also scores by how well their
+                # faces match (a beard, a bald head), not only the whole frame.
+                kept = semantic_blend_person_faces(type(self).db_path, query, kept, chosen_people,
+                                                   encoder=encoder)
+            best = [asset_id for asset_id, _score in kept if asset_id in strong]
+            rest = [asset_id for asset_id, _score in kept if asset_id not in strong]
+            narrowed = best + rest if meaning.get("rest") else best
+            meaning.update(strong=len(best), hidden=len(best) + len(rest) - len(narrowed))
+            total = len(narrowed)
+            ranked_ids = narrowed[(page_number - 1) * PAGE_SIZE:page_number * PAGE_SIZE]
             items: list[dict] = []
             if ranked_ids:
                 placeholders = ",".join("?" for _ in ranked_ids)
@@ -4249,6 +4257,7 @@ class SearchHandler(BaseHTTPRequestHandler):
         filters = parse_filters(params)
         if scope == "people" and not person_id:
             return self.send_json({"error": "this scope has no photo pages to fetch"}, 400)
+        meaning = {"rest": params.get("rest", [""])[0] == "1"}
         try:
             with self.db() as con:
                 if scope == "people" and person_id:
@@ -4257,7 +4266,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                         raise ValueError("That person is no longer available")
                 items, total, selected_date = self.fetch_matching_photos(
                     con, query, selected_date, scope, person_id, sort, page_number, near_point, min_rating,
-                    filters,
+                    filters, meaning,
                 )
         except (sqlite3.Error, RuntimeError, ValueError) as exc:
             return self.send_json({"error": str(exc)}, 400)
@@ -4296,6 +4305,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                 return self.library_picker_page()
         query, selected_date, scope, person_id, sort, page_number, near_point, min_rating = self.parse_photo_query(params)
         filters = parse_filters(params)
+        meaning = {"rest": params.get("rest", [""])[0] == "1", "strong": 0, "hidden": 0}
 
         error = ""
         rows: list[dict] = []
@@ -4414,7 +4424,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                         }
                     rows, total, selected_date = self.fetch_matching_photos(
                         con, query, selected_date, scope, person_id, sort, page_number, near_point, min_rating,
-                        filters,
+                        filters, meaning,
                     )
         except (sqlite3.Error, RuntimeError, ValueError) as exc:
             error = str(exc)
@@ -4452,8 +4462,10 @@ class SearchHandler(BaseHTTPRequestHandler):
             view_label += f" rated {'★' * min_rating}{'+' if min_rating < 5 else ''}"
         summary = (
             f"{view_label} • {total:,}" if scope == "people" and not person_id
+            else f"{view_label} • No strong matches" if not total and meaning["hidden"]
             else f"{view_label} • No matches" if not total
             else f"{view_label} • {first:,}–{last:,} of {total:,}"
+                 f"{(' strong match' + ('' if total == 1 else 'es')) if meaning['hidden'] else ''}"
         )
         has_more = last < total
 
@@ -4522,6 +4534,7 @@ class SearchHandler(BaseHTTPRequestHandler):
             "No photo in this library is stored more than once" if scope == "duplicates" and not query else
             "No photos in this library look alike" if scope == "similar" and not query else
             "Every photo in this library has tags" if scope == "untagged" and not query else
+            "No strong matches for this search" if meaning["hidden"] else
             "No photos match this search"
         )
         gallery_cards = []
@@ -4760,6 +4773,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                 "gps": filters.gps, "folder": filters.folder,
             },
             "page": page_number, "hasMore": has_more,
+            "meaning": {"strong": meaning["strong"], "hidden": meaning["hidden"]},
         })}>
 <a href="#stage" class="skip-nav">Skip to photos</a>
 <header role="banner"><div class="top"><button type="button" class="menu-toggle" id="menuToggle" aria-label="Open menu">☰</button><img src="/logo.png?v={APP_VERSION}" alt=""><div class="identity"><h1>{APP_NAME}</h1><div class="tagline">{APP_TAGLINE}</div></div><span class="summary">{html.escape(summary)} <span class="error-inline">{html.escape(error)}</span></span>{needs_tags_link}{keep_best_button}<button type="button" class="theme-toggle" aria-label="Toggle theme"></button><span class="version">v{APP_VERSION}</span></div>

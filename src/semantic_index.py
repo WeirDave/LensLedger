@@ -53,6 +53,13 @@ def default_db() -> Path:
     return libraries_root() / "default.sqlite3"
 DEFAULT_MODEL = "ViT-B-32/openai"
 
+# A photo is a strong match when the search fits it clearly better than a phrase
+# that says nothing about it. Raw scores differ from photo to photo and from
+# model to model, so no single score means "yes". The margin was set on sample
+# pictures with both ViT-B-32 and ViT-L-14.
+GENERIC_PHRASES = ("a photo", "a picture", "an image", "a photo of something")
+STRONG_MARGIN = 0.01
+
 # Photos opened side by side within one batch, and the batch size used when a
 # graphics card does the encoding (the card handles far more than the 16 a
 # processor is given at a time).
@@ -602,15 +609,26 @@ def rank_faces(
     """Cosine score of ``text`` against each face's crop vector, for the faces
     in ``face_ids`` that have one. Faces without a crop vector are left out."""
     text = " ".join(text.split())
-    wanted = sorted({int(face_id) for face_id in face_ids})
-    if not text or not wanted:
+    if not text:
         return {}
+    return _score_faces(db_path, [text], face_ids, encoder, chunk)[0]
+
+
+def _score_faces(db_path: Path, texts: Iterable[str], face_ids: Iterable[int], encoder=None,
+                 chunk: int = 800) -> list[dict[int, float]]:
+    """One ``{face_id: score}`` for each phrase in ``texts``, reading the face
+    vectors once."""
+    texts = list(texts)
+    empty: list[dict[int, float]] = [{} for _ in texts]
+    wanted = sorted({int(face_id) for face_id in face_ids})
+    if not wanted:
+        return empty
     with connect(db_path) as con:
         model_row = con.execute(
             "SELECT model FROM face_semantic_embeddings GROUP BY model ORDER BY COUNT(*) DESC LIMIT 1"
         ).fetchone()
         if not model_row:
-            return {}
+            return empty
         model = str(model_row["model"])
         rows = []
         for start in range(0, len(wanted), chunk):
@@ -621,13 +639,71 @@ def rank_faces(
                 (model, *part),
             ).fetchall())
     if not rows:
-        return {}
+        return empty
     encoder = encoder or encoder_for(model)
-    query = normalize(encoder.encode_text(text))
-    scores: dict[int, float] = {}
+    queries = [normalize(encoder.encode_text(text)) for text in texts]
+    scores: list[dict[int, float]] = [{} for _ in texts]
     for row in rows:
-        scores[int(row["face_id"])] = dot(query, decode_vector(row["embedding_f32"]))
+        vector = decode_vector(row["embedding_f32"])
+        for index, query in enumerate(queries):
+            scores[index][int(row["face_id"])] = dot(query, vector)
     return scores
+
+
+def _person_faces(db_path: Path, asset_ids: list[int], people: list[int], chunk: int = 800) -> dict[int, list[int]]:
+    """The confirmed faces of ``people`` in each of these photos."""
+    person_marks = ",".join("?" for _ in people)
+    links: dict[int, list[int]] = {}
+    with connect(db_path) as con:
+        for start in range(0, len(asset_ids), chunk):
+            part = asset_ids[start:start + chunk]
+            marks = ",".join("?" for _ in part)
+            for row in con.execute(
+                f"""SELECT asset_id,face_id FROM asset_people
+                    WHERE state='confirmed' AND face_id IS NOT NULL
+                          AND person_id IN ({person_marks}) AND asset_id IN ({marks})""",
+                (*people, *part),
+            ):
+                links.setdefault(int(row["asset_id"]), []).append(int(row["face_id"]))
+    return links
+
+
+def strong_matches(
+    db_path: Path,
+    text: str,
+    scored: list[tuple[int, float]],
+    encoder=None,
+    person_ids: Iterable[int] = (),
+) -> set[int]:
+    """The photos among ``scored`` (whole-photo scores from :func:`search`) that
+    match ``text`` strongly. With people chosen, a photo is also strong when one
+    of their faces in it is."""
+    text = " ".join(text.split())
+    if not text or not scored:
+        return set()
+    entry = _load_matrix(db_path)
+    if not entry["ids"]:
+        return set()
+    encoder = encoder or search_encoder(entry["model"])
+    floor = entry.get("floor")
+    if floor is None:
+        floor = {}
+        for phrase in GENERIC_PHRASES:
+            for asset_id, score in _rank(entry, normalize(encoder.encode_text(phrase))):
+                floor[asset_id] = max(score, floor.get(asset_id, score))
+        entry["floor"] = floor
+    strong = {asset_id for asset_id, score in scored
+              if asset_id in floor and score - floor[asset_id] >= STRONG_MARGIN}
+    people = sorted({int(person_id) for person_id in person_ids})
+    if people:
+        links = _person_faces(db_path, [asset_id for asset_id, _score in scored], people)
+        matched, *generic = _score_faces(
+            db_path, [text, *GENERIC_PHRASES],
+            (face_id for faces in links.values() for face_id in faces), encoder)
+        close = {face_id for face_id, score in matched.items()
+                 if score - max(found[face_id] for found in generic) >= STRONG_MARGIN}
+        strong |= {asset_id for asset_id, faces in links.items() if close.intersection(faces)}
+    return strong
 
 
 def blend_person_faces(
@@ -645,20 +721,7 @@ def blend_person_faces(
     people = sorted({int(person_id) for person_id in person_ids})
     if not scored or not people:
         return scored
-    asset_ids = [asset_id for asset_id, _score in scored]
-    person_marks = ",".join("?" for _ in people)
-    links: dict[int, list[int]] = {}
-    with connect(db_path) as con:
-        for start in range(0, len(asset_ids), chunk):
-            part = asset_ids[start:start + chunk]
-            marks = ",".join("?" for _ in part)
-            for row in con.execute(
-                f"""SELECT asset_id,face_id FROM asset_people
-                    WHERE state='confirmed' AND face_id IS NOT NULL
-                          AND person_id IN ({person_marks}) AND asset_id IN ({marks})""",
-                (*people, *part),
-            ):
-                links.setdefault(int(row["asset_id"]), []).append(int(row["face_id"]))
+    links = _person_faces(db_path, [asset_id for asset_id, _score in scored], people, chunk)
     face_scores = rank_faces(
         db_path, text, (face_id for faces in links.values() for face_id in faces), encoder
     )

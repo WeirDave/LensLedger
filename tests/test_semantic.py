@@ -180,7 +180,56 @@ class FaceAppearanceEncoder:
         return result
 
     def encode_text(self, text):
+        from semantic_index import GENERIC_PHRASES
+
+        if text in GENERIC_PHRASES:
+            return (0.0, 0.0, 1.0)
         return {"beard": (1.0, 0.0, 0.0), "clean shaven": (0.0, 1.0, 0.0)}[text]
+
+
+class DogEncoder:
+    """Two directions: what the search asks for, and what any photo is like."""
+
+    identity = "ViT-B-32/openai"
+    PHOTOS = {"dog.jpg": (0.8, 0.6), "maybe.jpg": (0.6, 0.8), "beach.jpg": (0.0, 1.0)}
+
+    def encode_images(self, paths):
+        return [self.PHOTOS.get(path.name) for path in paths]
+
+    def encode_text(self, text):
+        from semantic_index import GENERIC_PHRASES
+
+        if text in GENERIC_PHRASES:
+            return (0.0, 1.0)
+        return {"dog": (1.0, 0.0), "unicorn": (-1.0, 0.0)}[text]
+
+
+class StrongMatchTests(unittest.TestCase):
+    def test_only_photos_the_search_fits_better_than_an_empty_phrase_are_strong(self):
+        from photo_index import connect, scan_library
+        from semantic_index import build_index, search, strong_matches
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            library = root / "photos"
+            library.mkdir()
+            for name in DogEncoder.PHOTOS:
+                Image.new("RGB", (40, 40), (90, 90, 90)).save(library / name)
+            database = root / "library.sqlite3"
+            self.assertEqual(scan_library(library, database), 0)
+            with connect(database) as con:
+                ids = dict(con.execute("SELECT filename, id FROM assets"))
+            encoder = DogEncoder()
+            build_index(database, encoder)
+            scored = search(database, "dog", encoder=encoder)
+            self.assertEqual([asset_id for asset_id, _score in scored],
+                             [ids["dog.jpg"], ids["maybe.jpg"], ids["beach.jpg"]])
+            self.assertEqual(strong_matches(database, "dog", scored, encoder=encoder), {ids["dog.jpg"]},
+                             "a fair score still loses to the empty phrase")
+            nothing = search(database, "unicorn", encoder=encoder)
+            self.assertEqual(strong_matches(database, "unicorn", nothing, encoder=encoder), set())
+            self.assertEqual(strong_matches(database, "dog", scored[1:], encoder=encoder), set(),
+                             "only the photos asked about are judged")
 
 
 class FaceAppearanceTests(unittest.TestCase):
@@ -258,6 +307,20 @@ class FaceAppearanceTests(unittest.TestCase):
             blended = blend_person_faces(database, "beard", whole, [person], encoder=encoder)
             self.assertEqual(blended[0][0], ids["dark.jpg"])
             self.assertAlmostEqual(blended[0][1], 1.0, places=5)
+
+    def test_a_chosen_persons_face_can_make_a_photo_a_strong_match(self):
+        from semantic_index import build_face_index, build_index, search, strong_matches
+
+        with tempfile.TemporaryDirectory() as temporary:
+            database, person, _other, ids, _faces = self.build_library(Path(temporary))
+            encoder = FaceAppearanceEncoder()
+            build_index(database, encoder)
+            build_face_index(database, encoder)
+            scored = search(database, "beard", encoder=encoder)
+            self.assertEqual(strong_matches(database, "beard", scored, encoder=encoder), set(),
+                             "no whole photo matches better than an empty phrase does")
+            self.assertEqual(strong_matches(database, "beard", scored, encoder=encoder, person_ids=[person]),
+                             {ids["dark.jpg"]})
 
     def test_other_peoples_faces_and_missing_crops_do_not_change_the_score(self):
         from semantic_index import blend_person_faces, build_face_index, build_index, search

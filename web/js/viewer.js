@@ -557,7 +557,7 @@ let filmstripPage=LL.page||1;let filmstripHasMore=!!LL.hasMore;let filmstripLoad
 let filmstripObserver=null;
 function pageParams(page){const params=new URLSearchParams(location.search);params.delete('selected');params.set('page',page);return params}
 function observeFilmstripEnd(){const f=$('filmstrip');if(filmstripObserved){filmstripObserver.unobserve(filmstripObserved);filmstripObserved=null}if(!filmstripHasMore)return;const thumbs=f.querySelectorAll('.thumb');const last=thumbs[thumbs.length-1];if(last){filmstripObserved=last;filmstripObserver.observe(last)}}
-async function loadMoreFilmstripItems(){if(filmstripLoading||!filmstripHasMore)return;filmstripLoading=true;try{const response=await fetch('/api/library/items?'+pageParams(filmstripPage+1));const data=await response.json();if(!response.ok)throw new Error(data.error||'Could not load more photos');filmstripPage+=1;filmstripHasMore=!!data.has_more;const f=$('filmstrip');data.items.forEach(item=>{items.push(item);f.append(buildThumb(item))});markSets();observeFilmstripEnd()}catch(e){setStatus(e.message,true)}finally{filmstripLoading=false}}
+async function loadMoreFilmstripItems(){if(filmstripLoading||!filmstripHasMore)return;filmstripLoading=true;try{const response=await fetch('/api/library/items?'+pageParams(filmstripPage+1));const data=await response.json();if(!response.ok)throw new Error(data.error||'Could not load more photos');filmstripPage+=1;filmstripHasMore=!!data.has_more;const f=$('filmstrip');const have=new Set(items.map(x=>x.id));data.items.filter(item=>!have.has(item.id)).forEach(item=>{items.push(item);f.append(buildThumb(item))});markSets();placeShowRest();observeFilmstripEnd()}catch(e){setStatus(e.message,true)}finally{filmstripLoading=false}}
 function markSets(){const f=$('filmstrip');f.querySelectorAll('.set-divider').forEach(d=>d.remove());const byId=new Map(items.map(x=>[String(x.id),x]));let previous=null,position=0;const counts=new Map();items.forEach(x=>{if(x.set)counts.set(x.set,(counts.get(x.set)||0)+1)});f.querySelectorAll('.thumb').forEach(thumb=>{const item=byId.get(thumb.dataset.id);if(!item||!item.set){thumb.removeAttribute('data-set-pos');previous=null;return}if(!previous||previous.set!==item.set){position=0;if(previous){const d=document.createElement('div');d.className='set-divider';d.setAttribute('aria-hidden','true');thumb.before(d)}}position+=1;thumb.dataset.setPos=position+' of '+counts.get(item.set);previous=item});markFolders()}
 // The grid is split by folder when it is in date order, so each folder's photos
 // sit under a heading. Other orders mix folders too much for headings to help.
@@ -606,15 +606,48 @@ async function nameFolders(queue){
   markFolders();
   if(!inResults()&&selectedId)selectAsset(selectedId);
 }
+// Meaning search lists only strong matches until asked for the others.
+function showRestButton(){
+  const button=Object.assign(document.createElement('button'),{type:'button',textContent:'Show the rest ('+LL.meaning.hidden.toLocaleString()+')'});
+  button.onclick=showTheRest;
+  return button;
+}
+function placeShowRest(){
+  const f=$('filmstrip');
+  f.querySelector('.show-rest')?.remove();
+  if(!LL.meaning?.hidden||filmstripHasMore||!items.length)return;
+  const box=Object.assign(document.createElement('div'),{className:'show-rest'});
+  box.append(Object.assign(document.createElement('span'),{textContent:'End of the strong matches.'}),showRestButton());
+  f.append(box);
+}
+async function showTheRest(){
+  const everything=LL.meaning.strong+LL.meaning.hidden;
+  const url=new URL(location.href);
+  url.searchParams.set('rest','1');
+  history.replaceState(history.state,'',url);
+  LL.meaning.hidden=0;
+  const f=$('filmstrip');
+  f.querySelector('.show-rest')?.remove();
+  if(!items.length){f.replaceChildren();watchFilmstripEnd()}
+  const summary=document.querySelector('.summary');
+  if(summary&&summary.firstChild)summary.firstChild.textContent='Meaning: “'+(LL.query?.q||'')+'” • all '+everything.toLocaleString()+' photos, strong matches first ';
+  // The last page shown is read again: with the others included it holds more.
+  filmstripPage=Math.max(0,filmstripPage-1);
+  filmstripHasMore=true;
+  await loadMoreFilmstripItems();
+}
 function noMatches(){
-  const empty=Object.assign(document.createElement('div'),{className:'filmstrip-empty',textContent:'No photos match this search.'});
+  const hidden=LL.meaning?.hidden;
+  const empty=Object.assign(document.createElement('div'),{className:'filmstrip-empty',textContent:hidden?'No strong matches for this search.':'No photos match this search.'});
+  if(hidden)empty.append(showRestButton());
   const asked=new URLSearchParams(location.search);
   const link=(href,text)=>empty.append(Object.assign(document.createElement('a'),{href,textContent:text}));
   if(asked.get('q')&&asked.get('scope')&&asked.get('scope')!=='all')link('/?q='+encodeURIComponent(asked.get('q')),'Search everything for it instead');
   if([...asked.keys()].length)link('/','Clear the search and filters');
   return empty;
 }
-function renderFilmstrip(){const f=$('filmstrip');if(!items.length){f.replaceChildren(noMatches());return}f.replaceChildren(...items.map(buildThumb));markSets();filmstripObserver=new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting))loadMoreFilmstripItems()},{root:f,rootMargin:'600px 400px 600px 0px'});observeFilmstripEnd()}
+function watchFilmstripEnd(){filmstripObserved=null;filmstripObserver=new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting))loadMoreFilmstripItems()},{root:$('filmstrip'),rootMargin:'600px 400px 600px 0px'})}
+function renderFilmstrip(){const f=$('filmstrip');if(!items.length){f.replaceChildren(noMatches());return}f.replaceChildren(...items.map(buildThumb));markSets();placeShowRest();watchFilmstripEnd();observeFilmstripEnd()}
 function enableFilmstripArrows(){const f=$('filmstrip'),left=$('filmArrowLeft'),right=$('filmArrowRight');if(!f||!left||!right)return;const update=()=>{const max=f.scrollWidth-f.clientWidth;left.hidden=inResults()||f.scrollLeft<=1;right.hidden=inResults()||(f.scrollLeft>=max-1&&!filmstripHasMore)};const scrollByPage=dir=>f.scrollBy({left:dir*Math.max(f.clientWidth*.8,150),behavior:'smooth'});left.onclick=()=>scrollByPage(-1);right.onclick=()=>scrollByPage(1);f.addEventListener('scroll',update,{passive:true});new ResizeObserver(update).observe(f);new MutationObserver(update).observe(f,{childList:true});new MutationObserver(update).observe(document.body,{attributes:true,attributeFilter:['class']});update()}
 function enableFilmstripDrag(){const f=$('filmstrip');let active=false,startX=0,startScroll=0,moved=false,suppressClick=false,pointerId=null;f.addEventListener('pointerdown',e=>{if(inResults()||e.button!==0||e.target.closest('a'))return;active=true;moved=false;pointerId=e.pointerId;startX=e.clientX;startScroll=f.scrollLeft});f.addEventListener('pointermove',e=>{if(!active||e.pointerId!==pointerId)return;const delta=e.clientX-startX;if(!moved&&Math.abs(delta)>5){moved=true;f.classList.add('dragging');f.setPointerCapture(pointerId)}if(moved){f.scrollLeft=startScroll-delta;e.preventDefault()}});f.addEventListener('pointerup',e=>{if(!active||e.pointerId!==pointerId)return;suppressClick=moved;active=false;f.classList.remove('dragging');if(f.hasPointerCapture(pointerId))f.releasePointerCapture(pointerId);pointerId=null;if(suppressClick)setTimeout(()=>suppressClick=false,0)});f.addEventListener('pointercancel',()=>{active=false;moved=false;suppressClick=false;f.classList.remove('dragging');pointerId=null});f.addEventListener('click',e=>{if(!suppressClick)return;suppressClick=false;e.preventDefault();e.stopPropagation()},true)}
 function changeDay(delta){const input=$('datePicker');let d=input.value?new Date(input.value+'T12:00:00'):new Date();d.setDate(d.getDate()+delta);input.value=d.toISOString().slice(0,10);input.form.submit()}

@@ -124,6 +124,17 @@ class NoFaceIsConfirmedAgainstTheTicks(unittest.TestCase):
         self.assertLess(aside, confirmed)
 
 
+class MeaningSearchCanShowTheRest(unittest.TestCase):
+    def test_the_button_is_offered_at_the_end_and_when_nothing_is_strong(self):
+        source = script("viewer.js")
+        empty = source.split("function noMatches()")[1].split("function watchFilmstripEnd")[0]
+        self.assertIn("showRestButton()", empty)
+        more = source.split("async function loadMoreFilmstripItems")[1].split("\nfunction markSets")[0]
+        self.assertIn("placeShowRest()", more)
+        shown = source.split("async function showTheRest()")[1].split("function noMatches()")[0]
+        self.assertIn("url.searchParams.set('rest','1')", shown)
+
+
 class SettingsAreSavedAsTheyChange(unittest.TestCase):
     def test_a_changed_control_saves_the_page(self):
         source = script("settings.js")

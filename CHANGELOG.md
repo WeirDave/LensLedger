@@ -6,6 +6,11 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.65.0 — 2026-11-29
+
+- A **Meaning (AI)** search listed only strong matches, with a **Show the rest** button that added every other photo, closest first.
+- A search with no strong match said so and offered the same button.
+
 ## 1.64.0 — 2026-11-29
 
 - No face match was confirmed, tagged or written into a photo without having been shown first; very close matches appeared under **Also looks like** or on People review.

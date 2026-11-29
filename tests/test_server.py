@@ -423,7 +423,8 @@ class ServerWorkflowTests(unittest.TestCase):
         ranked = [(ids["2026-08-09 sample.jpg"], 0.9), (ids["2026-03-01 tall.jpg"], 0.8)]
         status = {"indexed": 2, "pending": 0, "model": "m", "available": True, "errors": 0}
         with patch.object(self.photo_search, "semantic_search", return_value=ranked), \
-             patch.object(self.photo_search, "semantic_status", return_value=status):
+             patch.object(self.photo_search, "semantic_status", return_value=status), \
+             patch.object(self.photo_search, "semantic_strong", return_value=set(ids.values())):
             everything = self.listed("scope=semantic&q=anything")
             portraits = self.listed("scope=semantic&q=anything&shape=portrait")
             recent = self.json_response(self.get("/api/library/items?scope=semantic&q=anything&from=2026-06-01"))
@@ -448,6 +449,7 @@ class ServerWorkflowTests(unittest.TestCase):
         with patch.object(self.photo_search, "semantic_search", return_value=ranked), \
              patch.object(self.photo_search, "semantic_status", return_value=status), \
              patch.object(self.photo_search, "semantic_search_encoder", return_value="encoder"), \
+             patch.object(self.photo_search, "semantic_strong", return_value=set(ids.values())), \
              patch.object(self.photo_search, "semantic_blend_person_faces", blended):
             with_person = self.listed(f"scope=semantic&q=beard&people={person}")
             without_person = self.listed("scope=semantic&q=beard")
@@ -456,6 +458,33 @@ class ServerWorkflowTests(unittest.TestCase):
         blended.assert_called_once()
         self.assertEqual(blended.call_args.args[1], "beard")
         self.assertEqual(blended.call_args.args[3], [person])
+
+    def test_meaning_search_lists_strong_matches_until_asked_for_the_rest(self):
+        self.add_filter_photos()
+        con = sqlite3.connect(self.database)
+        ids = {row[0]: int(row[1]) for row in con.execute("SELECT filename, id FROM assets")}
+        con.close()
+        best, weak = "2026-03-01 tall.jpg", "2026-08-09 sample.jpg"
+        ranked = [(ids[weak], 0.9), (ids[best], 0.8)]
+        status = {"indexed": 2, "pending": 0, "model": "m", "available": True, "errors": 0}
+        with patch.object(self.photo_search, "semantic_search", return_value=ranked), \
+             patch.object(self.photo_search, "semantic_status", return_value=status), \
+             patch.object(self.photo_search, "semantic_strong", return_value={ids[best]}):
+            strong = self.json_response(self.get("/api/library/items?scope=semantic&q=dog"))
+            everything = self.json_response(self.get("/api/library/items?scope=semantic&q=dog&rest=1"))
+            page = self.get("/?scope=semantic&q=dog").read().decode("utf-8")
+        self.assertEqual((strong["total"], [item["filename"] for item in strong["items"]]), (1, [best]))
+        self.assertEqual([item["filename"] for item in everything["items"]], [best, weak],
+                         "strong matches come first, and nothing is lost")
+        self.assertIn("1–1 of 1 strong match", page)
+        self.assertIn("&quot;hidden&quot;: 1", page)
+
+        with patch.object(self.photo_search, "semantic_search", return_value=ranked), \
+             patch.object(self.photo_search, "semantic_status", return_value=status), \
+             patch.object(self.photo_search, "semantic_strong", return_value=set()):
+            page = self.get("/?scope=semantic&q=unicorn").read().decode("utf-8")
+        self.assertIn("No strong matches for this search", page)
+        self.assertIn("&quot;hidden&quot;: 2", page)
 
     def test_a_search_matching_more_than_thirty_two_thousand_photos_still_works(self):
         con = sqlite3.connect(self.database)
@@ -2878,6 +2907,7 @@ class ServerWorkflowTests(unittest.TestCase):
             self.assertEqual(job["indexed_this_pass"], 1)
 
         with patch.object(self.photo_search, "semantic_search", return_value=[(self.asset_id, 0.9)]), patch.object(
+            self.photo_search, "semantic_strong", return_value={self.asset_id}), patch.object(
             self.photo_search, "semantic_status", return_value={
                 "indexed": 1, "eligible": 1, "remaining": 0, "model": "test"
             }
