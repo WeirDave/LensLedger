@@ -36,6 +36,8 @@ main{padding:18px 20px 60px;max-width:1200px}
 .write-tags-fallback h4,.write-tags-partial h4,.write-tags-skipped h4{color:var(--accent)}
 .write-tags-group .repair-btn{margin-top:6px;display:block}
 .write-tags-more{margin:8px 0 0;font-size:12px;color:var(--text-secondary)}
+.queue-status{margin:0 0 12px;font-size:14px;font-weight:600;color:var(--text-secondary)}
+.queue-status[hidden]{display:none}
 
 .code-window{border:1px solid var(--border);border-radius:10px;overflow:hidden;background:#14171c;color:#d7dde6;margin-top:4px}
 .code-window-bar{display:flex;align-items:center;gap:10px;padding:8px 12px;background:#1d2128;border-bottom:1px solid #2b313b}

@@ -210,6 +210,44 @@ document.addEventListener('DOMContentLoaded', function() {
   });
 })();
 
+// A badge beside the version says when photos could not be written
+// automatically, whichever page is open, and leads to the list of them.
+(function() {
+  document.addEventListener('DOMContentLoaded', function() {
+    var pill = document.querySelector('header .version');
+    if (!pill || !document.getElementById('menuPanel')) return;
+    var badge = null;
+
+    function show(count) {
+      if (!count) {
+        if (badge) { badge.remove(); badge = null; }
+        return;
+      }
+      if (!badge) {
+        badge = document.createElement('a');
+        badge.className = 'unwritten-badge';
+        badge.href = '/publish#notWritten';
+        pill.before(badge);
+      }
+      badge.textContent = count.toLocaleString() + ' not written';
+      badge.title = (count === 1 ? '1 photo' : count.toLocaleString() + ' photos')
+        + ' could not be written. Click to see why';
+    }
+
+    function check() {
+      if (document.hidden) return;
+      fetch('/api/write-queue/status', { cache: 'no-store' })
+        .then(function(r) { return r.json(); })
+        .then(function(s) { show(s.failed || 0); })
+        .catch(function() {});
+    }
+
+    check();
+    setInterval(check, 10000);
+    document.addEventListener('visibilitychange', check);
+  });
+})();
+
 // The version badge in the page header doubles as the update button: a click
 // opens the updates panel and runs a check, whether or not a newer release is
 // already known. A green dot marks a newer release or a pending restart. No

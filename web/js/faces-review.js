@@ -151,7 +151,7 @@ function showDoneStatus(name, moreData) {
   if (moreData && moreData.auto_confirmed) {
     banner.querySelector('.match-count').textContent = moreData.auto_confirmed + ' auto-confirmed';
   }
-  banner.querySelector('.match-status').textContent = 'No more matches. Go to Publish photos when ready to write metadata.';
+  banner.querySelector('.match-status').textContent = 'No more matches.';
   $('matchGroups').prepend(banner);
   setTimeout(() => banner.remove(), 8000);
 }

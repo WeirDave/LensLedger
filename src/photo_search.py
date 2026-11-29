@@ -78,6 +78,7 @@ from lensledger_updater import (check_for_update, is_managed_install, managed_in
 from metadata_reader import pixel_hash as _pixel_hash, read_embedded_metadata
 from video_frames import video_frame
 import metadata_backups
+import tag_queue
 from photo_index import (
     EMBEDDED_TAG_EXTENSIONS, EMBEDDED_TAGS_VERSION, IMAGE_EXTENSIONS, MEDIA_EXTENSIONS, SCHEMA_VERSION, VIDEO_EXTENSIONS, content_hash, SQLITE_BUSY_TIMEOUT_MS, connect,
     REMOVAL_BATCH, REMOVAL_PAUSE_SECONDS, delete_search_rows,
@@ -165,6 +166,45 @@ def publish_write_settings() -> dict:
 def keep_write_copies() -> bool:
     """Whether a tag-writing run keeps each safety copy after the photo passes its check."""
     return bool(get_setting("publish", "keep_write_copies", default=False))
+
+
+def auto_write_enabled() -> bool:
+    """Whether a change is written into its photo shortly after it is made."""
+    return bool(get_setting("publish", "auto_write", default=True))
+
+
+def _not_queued_sql() -> str:
+    """Leaves a count of names not yet written without the ones the automatic
+    writer is about to write."""
+    if not auto_write_enabled():
+        return ""
+    return (" AND NOT EXISTS (SELECT 1 FROM tag_write_queue q "
+            "WHERE q.asset_id=ap.asset_id AND q.error='')")
+
+
+def viewer_write_hint() -> str:
+    if auto_write_enabled():
+        return ("Changes are written into the photo a few seconds after you make them. "
+                "Preview &amp; publish also writes the description.")
+    return "Changes stay in LensLedger until you publish them to the photo."
+
+
+def review_write_hint() -> str:
+    if auto_write_enabled():
+        return "The photos are written a few seconds later."
+    return "The photos are written when you click Write outstanding tags on the Publish photos page."
+
+
+def publish_intro() -> str:
+    if auto_write_enabled():
+        return ("Changes made in LensLedger are saved in its database straight away and written into "
+                "your photos a few seconds later, so other apps (Lightroom, Google Photos, etc.) can "
+                "read them. <strong>Write outstanding tags</strong> catches up anything not yet "
+                "written and tries failed photos again.")
+    return ("Changes made in LensLedger are saved in its database straight away. <strong>Write "
+            "outstanding tags</strong> puts them into your photos, so other apps (Lightroom, Google "
+            "Photos, etc.) can read them. Automatic writing is off; it can be turned on in "
+            '<a href="/settings#metadata-publishing">Settings</a>.')
 
 
 def write_plan(suffix: str, write_mode: str = "", settings: dict | None = None) -> tuple[bool, bool]:
@@ -353,7 +393,8 @@ def nav_menu(current_page: str = "", library_root: str = "") -> str:
            if library_root else "")
         + '<p>Local-first photo and video indexing, search, people review, and safe metadata publishing for Windows. '
         'Your photos stay on your machine &mdash; nothing is uploaded, no cloud required.</p>'
-        '<p>Each library has a separate index. Use <a href="/publish">Publish photos</a> to write confirmed names to your JPEG metadata on your schedule. '
+        '<p>Each library has a separate index. Changes are written into your photos shortly after you make them, or on your schedule from '
+        '<a href="/publish">Publish photos</a> when automatic writing is off. '
         'Every write creates a safety backup and verifies the picture pixels afterward.</p>'
         '<div class="about-divider"></div>'
         '<p class="about-section-label">Other projects by the developer</p>'
@@ -1016,7 +1057,6 @@ ACTION_LABELS = {
     "/api/faces/restore": "Put set-aside faces back for review",
     "/api/faces/skip": "Skip faces",
     "/api/faces/unskip": "Show skipped faces again",
-    "/api/faces/publish-person": "Publish one person's name to photos",
     "/api/classify/start": "Classify photos",
     "/api/classify/cancel": "Classify photos — stop requested",
     "/api/write-tags": "Write tags to one photo",
@@ -1024,7 +1064,6 @@ ACTION_LABELS = {
     "/api/write-tags/batch": "Write outstanding tags",
     "/api/write-tags/cancel": "Write outstanding tags — stop requested",
     "/api/publish": "Publish metadata to one photo",
-    "/api/publish/run": "Publish people metadata",
     "/api/publish/restore": "Restore a photo from its safety copy",
     "/api/publish/interrupted": "Settle interrupted photo writes",
     "/api/publish/repair": "Repair a photo",
@@ -2037,8 +2076,15 @@ def launcher_restart_marker() -> Path | None:
     value = os.environ.get(RESTART_MARKER_ENV, "").strip()
     return Path(value) if value else None
 
-class _AlreadyWritten(Exception):
-    """Raised inside a Write outstanding tags step to skip a photo that is up to date."""
+# Requests that rewrite, replace or move photo files, or take back a change the
+# automatic writer may be carrying out. Each waits for the photo being written
+# and holds the writer off until it has been answered.
+PHOTO_FILE_ROUTES = frozenset({
+    "/api/write-tags", "/api/publish", "/api/publish/restore", "/api/publish/interrupted",
+    "/api/publish/repair", "/api/review-bin", "/api/review-bin/batch", "/api/review-bin/restore",
+    "/api/review-bin/restore-batch", "/api/duplicates/keep-best", "/api/library/relocate",
+    "/api/people/review/undo", "/api/people/review/batch-undo",
+})
 
 
 def _explorer_window_titled(user32, folder_name: str):
@@ -2149,8 +2195,12 @@ class SearchHandler(BaseHTTPRequestHandler):
     scan_all_lock = threading.Lock()
     scan_all_job: dict[str, object] = {"state": "idle", "message": ""}
     scan_all_cancel = threading.Event()
-    publish_progress: dict[str, object] = {"state": "idle", "done": 0, "total": 0, "current": ""}
-    publish_lock = threading.Lock()
+    # Held while anything rewrites, replaces or moves a photo file, so only one
+    # thing does at a time. Never wait for it with a catalog write open.
+    photo_file_lock = threading.RLock()
+    tag_writer: tag_queue.TagWriter | None = None
+    # Set when the automatic writer has written since safety copies were last pruned.
+    auto_write_unpruned = False
     classify_lock = threading.Lock()
     classify_job: dict[str, object] = {"state": "idle", "message": ""}
     classify_cancel = threading.Event()
@@ -2333,8 +2383,8 @@ class SearchHandler(BaseHTTPRequestHandler):
             return self.publish_page()
         if url.path == "/api/publish/pending":
             return self.publish_pending()
-        if url.path == "/api/publish/progress":
-            return self.send_json(SearchHandler.publish_progress)
+        if url.path == "/api/write-queue/status":
+            return self.write_queue_status(params)
         if url.path == "/api/photo-backups/status":
             return self.photo_backups_status()
         if url.path == "/api/write-tags/status":
@@ -2421,189 +2471,9 @@ class SearchHandler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "invalid request token"}, 403)
             route = urllib.parse.urlparse(self.path).path
             self.log_action_request(route, body)
-            if route == "/api/subject":
-                return self.update_subject(body)
-            if route == "/api/rating":
-                return self.set_rating(body)
-            if route == "/api/tag/add":
-                return self.add_tag(body)
-            if route == "/api/folder-tag/add":
-                return self.add_folder_tag(body)
-            if route == "/api/tag/remove":
-                return self.remove_tag(body)
-            if route == "/api/tag/restore":
-                return self.restore_tag(body)
-            if route == "/api/person/add":
-                return self.add_person(body)
-            if route == "/api/faces/name":
-                return self.name_face(body)
-            if route == "/api/faces/ignore":
-                return self.ignore_face(body)
-            if route == "/api/faces/unknown":
-                return self.mark_face_unknown(body)
-            if route == "/api/faces/find-more":
-                return self.find_more_faces(body)
-            if route == "/api/faces/name-batch":
-                return self.name_face_batch(body)
-            if route == "/api/faces/publish-person":
-                return self.publish_person_metadata(body)
-            if route == "/api/faces/confirm-remaining":
-                return self.confirm_remaining_faces(body)
-            if route == "/api/faces/restore":
-                return self.restore_set_aside_faces(body)
-            if route == "/api/faces/skip":
-                return self.skip_faces(body)
-            if route == "/api/faces/unskip":
-                return self.unskip_all_faces(body)
-            if route == "/api/publish/run":
-                return self.publish_run(body)
-            if route == "/api/person/state":
-                return self.set_person_state(body)
-            if route == "/api/person/aliases":
-                return self.set_person_aliases(body)
-            if route == "/api/person/groups":
-                return self.set_person_groups(body)
-            if route == "/api/group/delete":
-                return self.delete_group(body)
-            if route == "/api/groups/bulk-assign":
-                return self.bulk_assign_group(body)
-            if route == "/api/groups/bulk-remove":
-                return self.bulk_remove_group(body)
-            if route == "/api/person/names":
-                return self.set_person_names(body)
-            if route == "/api/person/card-photo":
-                return self.set_person_card_photo(body)
-            if route == "/api/person/merge":
-                return self.merge_people(body)
-            if route == "/api/people/duplicates/dismiss":
-                return self.dismiss_duplicate_people(body)
-            if route == "/api/people/review/decision":
-                return self.people_review_decision(body)
-            if route == "/api/people/review/batch":
-                return self.people_review_batch_decision(body)
-            if route == "/api/people/review/undo":
-                return self.undo_people_review(body)
-            if route == "/api/people/review/batch-undo":
-                return self.undo_people_review_batch(body)
-            if route == "/api/people/learn":
-                return self.learn_people(body)
-            if route == "/api/people/review/defer":
-                return self.defer_people_review(body)
-            if route == "/api/tag/add-batch":
-                return self.add_tag_batch(body)
-            if route == "/api/review-bin":
-                return self.move_to_review_bin(body)
-            if route == "/api/review-bin/batch":
-                return self.move_to_review_bin_batch(body)
-            if route == "/api/review-bin/restore":
-                return self.restore_from_review_bin(body)
-            if route == "/api/review-bin/restore-batch":
-                return self.restore_review_bin_batch(body)
-            if route == "/api/review-bin/delete":
-                return self.delete_from_review_bin(body)
-            if route == "/api/review-bin/empty":
-                return self.empty_review_bin()
-            if route == "/api/publish/preview":
-                return self.preview_publish(body)
-            if route == "/api/publish":
-                return self.publish_metadata(body)
-            if route == "/api/publish/restore":
-                return self.restore_published_metadata(body)
-            if route == "/api/publish/interrupted":
-                return self.settle_interrupted_writes(body)
-            if route == "/api/publish/repair":
-                return self.repair_image(body)
-            if route == "/api/library/browse":
-                return self.browse_library(body)
-            if route == "/api/library/add":
-                return self.add_library(body)
-            if route == "/api/library/relocate":
-                return self.relocate_library(body)
-            if route == "/api/library/open":
-                return self.open_library(body)
-            if route == "/api/library/cancel":
-                return self.cancel_library_scan(body)
-            if route == "/api/ocr/start":
-                return self.start_ocr(body)
-            if route == "/api/ocr/cancel":
-                return self.cancel_ocr(body)
-            if route == "/api/database/backup":
-                return self.backup_database(body)
-            if route == "/api/semantic/start":
-                return self.start_semantic_index(body)
-            if route == "/api/semantic/cancel":
-                return self.cancel_semantic_index(body)
-            if route == "/api/semantic/gpu-setup":
-                return self.semantic_gpu_setup(body)
-            if route == "/api/semantic/install":
-                return self.install_semantic_requirements(body)
-            if route == "/api/semantic/delete-model":
-                return self.delete_semantic_model(body)
-            if route == "/api/semantic/download-model":
-                return self.download_semantic_model(body)
-            if route == "/api/faces/start":
-                return self.start_face_scan(body)
-            if route == "/api/faces/cancel":
-                return self.cancel_face_scan(body)
-            if route == "/api/faces/install":
-                return self.install_face_requirements(body)
-            if route == "/api/scan-all/start":
-                return self.start_scan_all(body)
-            if route == "/api/scan-all/cancel":
-                return self.cancel_scan_all(body)
-            if route == "/api/update/check":
-                return self.check_update(body)
-            if route == "/api/update/install":
-                return self.install_update(body)
-            if route == "/api/update/restart-source":
-                return self.restart_source(body)
-            if route == "/api/restart":
-                return self.restart_server(body)
-            if route == "/api/reveal-file":
-                return self.reveal_file(body)
-            if route == "/api/reveal-path":
-                return self.reveal_path(body)
-            if route == "/api/dev/set":
-                return self.set_dev_override(body)
-            if route == "/api/classify/start":
-                return self.start_classify(body)
-            if route == "/api/classify/cancel":
-                return self.cancel_classify(body)
-            if route == "/api/write-tags":
-                return self.write_tags_to_photo(body)
-            if route == "/api/photo-backups/clear":
-                return self.clear_photo_backups(body)
-            if route == "/api/write-tags/cancel":
-                return self.cancel_write_tags(body)
-            if route == "/api/write-tags/check":
-                return self.write_tags_check(body)
-            if route == "/api/write-tags/batch":
-                return self.write_tags_batch(body)
-            if route == "/api/settings/save":
-                return self.save_settings_api(body)
-            if route == "/api/settings/remove-library":
-                return self.remove_library(body)
-            if route == "/api/collections/save":
-                return self.save_collection_api(body)
-            if route == "/api/collections/delete":
-                return self.delete_collection_api(body)
-            if route == "/api/duplicates/keep-best/preview":
-                return self.keep_best_preview(body)
-            if route == "/api/duplicates/keep-best":
-                return self.keep_best_apply(body)
-            if route == "/api/ingest/save":
-                return self.save_ingest_config(body)
-            if route == "/api/ingest/run":
-                return self.ingest_run_now(body)
-            if route == "/api/ingest/rename-folder":
-                return self.ingest_rename_folder(body)
-            if route == "/api/ingest/cancel-rename":
-                return self.ingest_cancel_rename(body)
-            if route == "/api/settings/export":
-                return self.export_database(body)
-            if route == "/api/settings/import":
-                return self.import_database(body)
-            return self.send_json({"error": "not found"}, 404)
+            with (SearchHandler.photo_file_lock if route in PHOTO_FILE_ROUTES
+                  else contextlib.nullcontext()):
+                return self._answer_post(route, body)
         except (ValueError, KeyError, json.JSONDecodeError) as exc:
             self.log_action_failure(exc)
             return self.send_json({"error": str(exc)}, 400)
@@ -2620,6 +2490,187 @@ class SearchHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self.log_action_failure(exc)
             return self.send_json({"error": str(exc)}, 500)
+
+    def _answer_post(self, route: str, body: dict):
+        if route == "/api/subject":
+            return self.update_subject(body)
+        if route == "/api/rating":
+            return self.set_rating(body)
+        if route == "/api/tag/add":
+            return self.add_tag(body)
+        if route == "/api/folder-tag/add":
+            return self.add_folder_tag(body)
+        if route == "/api/tag/remove":
+            return self.remove_tag(body)
+        if route == "/api/tag/restore":
+            return self.restore_tag(body)
+        if route == "/api/person/add":
+            return self.add_person(body)
+        if route == "/api/faces/name":
+            return self.name_face(body)
+        if route == "/api/faces/ignore":
+            return self.ignore_face(body)
+        if route == "/api/faces/unknown":
+            return self.mark_face_unknown(body)
+        if route == "/api/faces/find-more":
+            return self.find_more_faces(body)
+        if route == "/api/faces/name-batch":
+            return self.name_face_batch(body)
+        if route == "/api/faces/confirm-remaining":
+            return self.confirm_remaining_faces(body)
+        if route == "/api/faces/restore":
+            return self.restore_set_aside_faces(body)
+        if route == "/api/faces/skip":
+            return self.skip_faces(body)
+        if route == "/api/faces/unskip":
+            return self.unskip_all_faces(body)
+        if route == "/api/person/state":
+            return self.set_person_state(body)
+        if route == "/api/person/aliases":
+            return self.set_person_aliases(body)
+        if route == "/api/person/groups":
+            return self.set_person_groups(body)
+        if route == "/api/group/delete":
+            return self.delete_group(body)
+        if route == "/api/groups/bulk-assign":
+            return self.bulk_assign_group(body)
+        if route == "/api/groups/bulk-remove":
+            return self.bulk_remove_group(body)
+        if route == "/api/person/names":
+            return self.set_person_names(body)
+        if route == "/api/person/card-photo":
+            return self.set_person_card_photo(body)
+        if route == "/api/person/merge":
+            return self.merge_people(body)
+        if route == "/api/people/duplicates/dismiss":
+            return self.dismiss_duplicate_people(body)
+        if route == "/api/people/review/decision":
+            return self.people_review_decision(body)
+        if route == "/api/people/review/batch":
+            return self.people_review_batch_decision(body)
+        if route == "/api/people/review/undo":
+            return self.undo_people_review(body)
+        if route == "/api/people/review/batch-undo":
+            return self.undo_people_review_batch(body)
+        if route == "/api/people/learn":
+            return self.learn_people(body)
+        if route == "/api/people/review/defer":
+            return self.defer_people_review(body)
+        if route == "/api/tag/add-batch":
+            return self.add_tag_batch(body)
+        if route == "/api/review-bin":
+            return self.move_to_review_bin(body)
+        if route == "/api/review-bin/batch":
+            return self.move_to_review_bin_batch(body)
+        if route == "/api/review-bin/restore":
+            return self.restore_from_review_bin(body)
+        if route == "/api/review-bin/restore-batch":
+            return self.restore_review_bin_batch(body)
+        if route == "/api/review-bin/delete":
+            return self.delete_from_review_bin(body)
+        if route == "/api/review-bin/empty":
+            return self.empty_review_bin()
+        if route == "/api/publish/preview":
+            return self.preview_publish(body)
+        if route == "/api/publish":
+            return self.publish_metadata(body)
+        if route == "/api/publish/restore":
+            return self.restore_published_metadata(body)
+        if route == "/api/publish/interrupted":
+            return self.settle_interrupted_writes(body)
+        if route == "/api/publish/repair":
+            return self.repair_image(body)
+        if route == "/api/library/browse":
+            return self.browse_library(body)
+        if route == "/api/library/add":
+            return self.add_library(body)
+        if route == "/api/library/relocate":
+            return self.relocate_library(body)
+        if route == "/api/library/open":
+            return self.open_library(body)
+        if route == "/api/library/cancel":
+            return self.cancel_library_scan(body)
+        if route == "/api/ocr/start":
+            return self.start_ocr(body)
+        if route == "/api/ocr/cancel":
+            return self.cancel_ocr(body)
+        if route == "/api/database/backup":
+            return self.backup_database(body)
+        if route == "/api/semantic/start":
+            return self.start_semantic_index(body)
+        if route == "/api/semantic/cancel":
+            return self.cancel_semantic_index(body)
+        if route == "/api/semantic/gpu-setup":
+            return self.semantic_gpu_setup(body)
+        if route == "/api/semantic/install":
+            return self.install_semantic_requirements(body)
+        if route == "/api/semantic/delete-model":
+            return self.delete_semantic_model(body)
+        if route == "/api/semantic/download-model":
+            return self.download_semantic_model(body)
+        if route == "/api/faces/start":
+            return self.start_face_scan(body)
+        if route == "/api/faces/cancel":
+            return self.cancel_face_scan(body)
+        if route == "/api/faces/install":
+            return self.install_face_requirements(body)
+        if route == "/api/scan-all/start":
+            return self.start_scan_all(body)
+        if route == "/api/scan-all/cancel":
+            return self.cancel_scan_all(body)
+        if route == "/api/update/check":
+            return self.check_update(body)
+        if route == "/api/update/install":
+            return self.install_update(body)
+        if route == "/api/update/restart-source":
+            return self.restart_source(body)
+        if route == "/api/restart":
+            return self.restart_server(body)
+        if route == "/api/reveal-file":
+            return self.reveal_file(body)
+        if route == "/api/reveal-path":
+            return self.reveal_path(body)
+        if route == "/api/dev/set":
+            return self.set_dev_override(body)
+        if route == "/api/classify/start":
+            return self.start_classify(body)
+        if route == "/api/classify/cancel":
+            return self.cancel_classify(body)
+        if route == "/api/write-tags":
+            return self.write_tags_to_photo(body)
+        if route == "/api/photo-backups/clear":
+            return self.clear_photo_backups(body)
+        if route == "/api/write-tags/cancel":
+            return self.cancel_write_tags(body)
+        if route == "/api/write-tags/check":
+            return self.write_tags_check(body)
+        if route == "/api/write-tags/batch":
+            return self.write_tags_batch(body)
+        if route == "/api/settings/save":
+            return self.save_settings_api(body)
+        if route == "/api/settings/remove-library":
+            return self.remove_library(body)
+        if route == "/api/collections/save":
+            return self.save_collection_api(body)
+        if route == "/api/collections/delete":
+            return self.delete_collection_api(body)
+        if route == "/api/duplicates/keep-best/preview":
+            return self.keep_best_preview(body)
+        if route == "/api/duplicates/keep-best":
+            return self.keep_best_apply(body)
+        if route == "/api/ingest/save":
+            return self.save_ingest_config(body)
+        if route == "/api/ingest/run":
+            return self.ingest_run_now(body)
+        if route == "/api/ingest/rename-folder":
+            return self.ingest_rename_folder(body)
+        if route == "/api/ingest/cancel-rename":
+            return self.ingest_cancel_rename(body)
+        if route == "/api/settings/export":
+            return self.export_database(body)
+        if route == "/api/settings/import":
+            return self.import_database(body)
+        return self.send_json({"error": "not found"}, 404)
 
     def get_active_asset(self, con: sqlite3.Connection, asset_id: int):
         row = con.execute(
@@ -2769,13 +2820,15 @@ class SearchHandler(BaseHTTPRequestHandler):
 <div class="toggle-row"><label class="toggle-switch"><input type="checkbox" id="watchEnabled" {"checked" if watch.get("enabled") else ""}><span class="slider"></span></label><label for="watchEnabled">Enable automatic folder watching</label></div>
 <div class="field"><label for="watchInterval">Check interval (minutes)</label><input type="number" id="watchInterval" min="5" max="1440" value="{int(watch.get('interval_minutes', 5))}"><span class="hint">How often to check for new files when watching is enabled. Default: 5</span></div></section>
 <section class="card" id="metadata-publishing"><h2>Metadata publishing</h2><p>Control how LensLedger writes tags, people, and descriptions back to your photos: into the photo file itself, into a separate .xmp sidecar file next to it, or both, chosen per file type.</p>
+<div class="toggle-row"><label class="toggle-switch"><input type="checkbox" id="autoWrite" {"checked" if publish.get("auto_write", True) else ""}><span class="slider"></span></label><label for="autoWrite">Write changes to photos automatically</label></div>
+<span class="hint hint-under-toggle">On: naming people, adding or removing tags, subjects and star ratings are written into each photo a few seconds after the change. A photo that cannot be written is listed on the Publish photos page. Off: nothing is written until you click Write outstanding tags, which also covers changes made while this was off.</span>
 <div class="toggle-row"><label class="toggle-switch"><input type="checkbox" id="embedTags" {"checked" if write_settings["embed"] else ""}><span class="slider"></span></label><label for="embedTags">Embed tags in photo files</label></div>
 <span class="hint hint-under-toggle">Writes into JPEG, HEIC, PNG, WebP and TIFF files themselves, making a safety copy of each photo first.</span>
 <div class="field sidecar-types"><span class="field-label">Sidecar (.xmp) files for</span><div class="sidecar-type-list">{sidecar_choices}</div><span class="hint">A sidecar is a separate file next to the photo that Lightroom, Capture One and other apps read. On by default only for file types that cannot carry embedded tags. When a type is off, LensLedger&rsquo;s own sidecar for a photo is moved to the safety copies the next time tags are embedded in it; sidecars written by other programs are never touched.</span></div>
 <div class="toggle-row"><label class="toggle-switch"><input type="checkbox" id="autoClassify" {"checked" if publish.get("auto_classify") else ""}><span class="slider"></span></label><label for="autoClassify">Auto-classify photos after meaning search</label></div>
 <span class="hint hint-under-toggle">Automatically tag photos with categories (landscape, portrait, food, etc.) using meaning search results.</span>
 <div class="toggle-row"><label class="toggle-switch"><input type="checkbox" id="keepWriteCopies" {"checked" if publish.get("keep_write_copies") else ""}><span class="slider"></span></label><label for="keepWriteCopies">Keep safety copies after writing tags</label></div>
-<span class="hint hint-under-toggle">Off: Write outstanding tags removes each photo&rsquo;s safety copy once the photo passes its check, so copies do not build up. On: the copies are kept, within the limits below, and each write can be undone. Single-photo writes keep theirs either way.</span><div class="field"><label for="backupKeepDays">Keep photo safety copies for (days)</label><input type="number" id="backupKeepDays" min="0" max="3650" value="{int(publish.get('backup_keep_days', 30))}"><span class="hint">A kept safety copy is a full copy of the photo, so the change can be undone. Once a copy is cleared that write can no longer be undone. 0 keeps them forever. Default: 30</span></div><div class="field"><label for="backupMaxGb">Total size limit for safety copies (GB)</label><input type="number" id="backupMaxGb" min="0" max="10000" step="1" value="{int(publish.get('backup_max_gb', 20))}"><span class="hint">When the copies exceed this, the oldest are cleared first, and those writes can no longer be undone. 0 means no limit. See current usage on the <a href="/scan-photos">Scan your photos</a> page. Default: 20</span></div></section>
+<span class="hint hint-under-toggle">Off: automatic writing and Write outstanding tags remove each photo&rsquo;s safety copy once the photo passes its check, so copies do not build up. On: the copies are kept, within the limits below, and each write can be undone. Preview &amp; publish keeps its copy either way.</span><div class="field"><label for="backupKeepDays">Keep photo safety copies for (days)</label><input type="number" id="backupKeepDays" min="0" max="3650" value="{int(publish.get('backup_keep_days', 30))}"><span class="hint">A kept safety copy is a full copy of the photo, so the change can be undone. Once a copy is cleared that write can no longer be undone. 0 keeps them forever. Default: 30</span></div><div class="field"><label for="backupMaxGb">Total size limit for safety copies (GB)</label><input type="number" id="backupMaxGb" min="0" max="10000" step="1" value="{int(publish.get('backup_max_gb', 20))}"><span class="hint">When the copies exceed this, the oldest are cleared first, and those writes can no longer be undone. 0 means no limit. See current usage on the <a href="/scan-photos">Scan your photos</a> page. Default: 20</span></div></section>
 <section class="card" id="auto-import"><h2>Auto-import photos</h2><p>Automatically import new photos from a source folder and sort them into your library. <a href="/auto-import">Configure source, destination, and sorting rules →</a></p>
 <div class="toggle-row"><label class="toggle-switch"><input type="checkbox" id="ingestEnabled" {"checked" if ingest.get("enabled") else ""}><span class="slider"></span></label><label for="ingestEnabled">Enable automatic photo import</label></div>
 <div class="field"><label for="ingestInterval">Check interval (minutes)</label><input type="number" id="ingestInterval" min="5" max="1440" value="{int(ingest.get('interval_minutes', 10))}"><span class="hint">How often to check for new photos when import is enabled. Default: 10</span></div></section>
@@ -2999,9 +3052,9 @@ class SearchHandler(BaseHTTPRequestHandler):
 <p>Ratings are kept in LensLedger and shared with your photo files as an XMP star rating (<code>XMP:Rating</code>), the one Lightroom and most other programs use.</p>
 <ul>
 <li><strong>Scanning reads them.</strong> A rating already in a JPEG, HEIC, PNG, WebP or TIFF file shows up here for a photo you have not rated. Your first scan after updating reads every photo once. Ratings in RAW and video files, and in separate <code>.xmp</code> sidecar files, are not read.</li>
-<li><strong>Write outstanding tags writes them.</strong> Your ratings go into the files, and into the <code>.xmp</code> sidecar if you use one. A photo you have not rated is never given a rating, and a rating another program put in its file is left alone.</li>
-<li><strong>If the two differ, the one that changed since LensLedger last looked at the file wins.</strong> Re-rate a photo in Lightroom and the new rating appears here on the next scan. Rate it here and the next <strong>Write outstanding tags</strong> puts it in the file. If both changed, yours wins.</li>
-<li><strong>Clearing is yours.</strong> A rating you clear here stays cleared, and a rating that disappears from a file (a program that strips metadata, say) never clears yours. Lightroom's <em>rejected</em> flag is not read.</li>
+<li><strong>They are written for you.</strong> Your ratings go into the files, and into the <code>.xmp</code> sidecar if you use one, shortly after you set them, or when you click <strong>Write outstanding tags</strong> if automatic writing is off. A photo you have not rated is never given a rating, and a rating another program put in its file is left alone.</li>
+<li><strong>If the two differ, the one that changed since LensLedger last looked at the file wins.</strong> Re-rate a photo in Lightroom and the new rating appears here on the next scan. Rate it here and the next write puts it in the file. If both changed, yours wins.</li>
+<li><strong>Clearing is yours.</strong> A rating you clear here is also taken out of the file and stays cleared, and a rating that disappears from a file (a program that strips metadata, say) never clears yours. Lightroom's <em>rejected</em> flag is not read.</li>
 </ul>
 <h3>Primary subject</h3>
 <p>A short phrase describing the main thing in the photo (e.g. &ldquo;Golden Gate Bridge at sunset&rdquo;). Stored as IPTC/XMP Title and Headline when published.</p>
@@ -3113,7 +3166,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <li>The folder is renamed on disk. Tags, people, ratings, recognized text and scan results stay with the photos, and the folder&rsquo;s automatic tags follow the new name. Tags added to the folder by hand are kept.</li>
 <li>Later imports for the same date go into the renamed folder.</li>
 <li>A folder renamed outside LensLedger is still listed when its name begins with the full date.</li>
-<li>A name entered while a scan, tag writing or publishing is running, including the scan that follows an import, is saved and applied when that work has finished. The page can be closed in the meantime, and a saved name is kept if LensLedger is closed. <strong>Cancel</strong> beside the folder drops it. A name that cannot be applied is shown on the folder with the reason.</li>
+<li>A name entered while a scan or tag writing is running, including the scan that follows an import, is saved and applied when that work has finished. The page can be closed in the meantime, and a saved name is kept if LensLedger is closed. <strong>Cancel</strong> beside the folder drops it. A name that cannot be applied is shown on the folder with the reason.</li>
 </ul>
 <h3>Controls</h3>
 <ul>
@@ -3138,9 +3191,19 @@ class SearchHandler(BaseHTTPRequestHandler):
 <li>Review the before/after comparison</li>
 <li>Click <strong>Publish</strong> to write the metadata</li>
 </ol>
+<h3>Automatic writing</h3>
+<p>With <a href="/settings#metadata-publishing">Write changes to photos automatically</a> on, which it is unless you turn it off, a change you make is written into the photo a few seconds after the last change to it: naming a face, adding or confirming a person, People review and its undo, renaming or merging people, adding, hiding or showing a tag, the subject, star ratings, keeping the best of a set of duplicates, and face matches confirmed automatically. Labels from photo tagging, text found in pictures and folder tags picked up by a scan wait for <strong>Write outstanding tags</strong>, as do changes made while the setting was off or before it existed.</p>
+<ul>
+<li>Changes are saved at once and photos are written one at a time in the background, so naming many faces does not hold up the page. Anything still waiting is written the next time LensLedger runs.</li>
+<li>Writing waits while the photo folder is being scanned and while <strong>Write outstanding tags</strong> is running. It carries on during text recognition, meaning search and face detection.</li>
+<li>A photo that another program has open is tried again after 30 seconds, 2 minutes and 10 minutes.</li>
+<li>A photo that could not be written is counted in a <strong>not written</strong> badge in the top bar and listed on the <a href="/publish">Publish photos</a> page with the reason. <strong>Write outstanding tags</strong> tries it again.</li>
+<li>Each write rewrites the photo file, so a library kept in a cloud folder uploads that photo again. Sidecar files are small and leave the photo untouched.</li>
+<li><strong>Undo</strong> in People review writes the corrected names. A name the write took out of the photo is put back.</li>
+</ul>
 <h3>Write outstanding tags</h3>
 <p>The <a href="/publish">Publish photos</a> page has one <strong>Write outstanding tags</strong> button. It writes everything LensLedger holds &mdash; auto-classified tags, typed tags, confirmed people, the subject, any text found in the picture, and star ratings &mdash; into every photo that has changed since it was last written. People who have been named but not yet written are listed under <strong>Names waiting to be written</strong>, and their photos are written first.</p>
-<p>The button first checks which photos need writing. The check works from LensLedger&rsquo;s database without opening the photos, and <strong>Stop checking</strong> ends it. LensLedger then shows how many photos need writing and how many are already up to date, and writes nothing until the run is confirmed. If there is not enough room for the safety copies it says how short it is. The run shows progress and <strong>Stop writing</strong> stops it between photos, so nothing is left half-written.</p>
+<p>The button first checks which photos need writing. The check works from LensLedger&rsquo;s database without opening the photos, and <strong>Stop checking</strong> ends it. LensLedger then shows how many photos need writing and how many are already up to date, and writes nothing until the run is confirmed. If there is not enough room for the safety copies it says how short it is. The run shows progress and <strong>Stop writing</strong> stops it between photos, so nothing is left half-written. A photo changed by another program since the last scan is read again before it is written, so tags added there are kept.</p>
 <p>A caption or title that a camera or another program put in a photo is not erased. Text found in a picture is written as the caption only when the photo has no other caption. A subject typed in LensLedger replaces the title.</p>
 <p>Anything a file cannot carry is listed underneath with the reason, with a <strong>Repair</strong> button beside a damaged JPEG that can be repaired. A file that cannot hold embedded tags at all gets a sidecar file beside it instead and is named as having done so.</p>
 <h3>Activity log</h3>
@@ -3150,13 +3213,12 @@ class SearchHandler(BaseHTTPRequestHandler):
 <p>An <code>.xmp</code> file another program created is never written over, and when several pictures share one name (<code>IMG_0001.jpg</code> and <code>IMG_0001.cr2</code>) only the one that cannot carry tags itself keeps its tags in the shared sidecar. Photos left out are listed under <strong>could not carry everything</strong> with the reason.</p>
 <h3>Safety features</h3>
 <ul>
-<li>A <strong>safety copy</strong> of the whole photo is made before every write, and checked against the original before anything changes. <strong>Write outstanding tags</strong> removes the copy once the photo passes its check, unless <a href="/settings#metadata-publishing">Keep safety copies after writing tags</a> is on</li>
+<li>A <strong>safety copy</strong> of the whole photo is made before every write, and checked against the original before anything changes. Automatic writing and <strong>Write outstanding tags</strong> remove the copy once the photo passes its check, unless <a href="/settings#metadata-publishing">Keep safety copies after writing tags</a> is on</li>
 <li>After writing, LensLedger checks the picture itself is unchanged and puts the original back automatically if it is not</li>
 <li>Photos stored online only are refused rather than half-written</li>
 <li><strong>Restore last publish</strong> puts a photo back. It is offered only while the safety copy still exists &mdash; once copies are cleared, that write can no longer be undone</li>
 </ul>
-<h3>Auto-publishing</h3>
-<p>Adding a person on an open photo, or using <strong>Save &amp; publish</strong> in People review, writes the names straight away. Names given to unidentified faces are saved in the database and written by <strong>Write outstanding tags</strong> on the <a href="/publish">Publish photos</a> page, which follows the choices in <a href="/settings#metadata-publishing">Settings</a>: a file type set to a sidecar file gets an <code>.xmp</code> file and the photo itself is not changed, and one set to neither is listed as skipped.</p>
+<p>Both kinds of writing follow the choices in <a href="/settings#metadata-publishing">Settings</a>: a file type set to a sidecar file gets an <code>.xmp</code> file and the photo itself is not changed, and one set to neither is not written.</p>
 <div class="back-to-top"><a href="#top">Back to top</a></div>
 </section>
 
@@ -3422,6 +3484,8 @@ class SearchHandler(BaseHTTPRequestHandler):
                 pipeline.start()
             else:
                 pipeline.stop()
+        if type(self).tag_writer:
+            type(self).tag_writer.wake()
         self.send_json({"ok": True})
 
     def watcher_status(self):
@@ -3454,9 +3518,6 @@ class SearchHandler(BaseHTTPRequestHandler):
     def _folder_rename_blockers(cls) -> str:
         """The running work that holds photo paths, in the words the user knows."""
         names = running_cancellable_jobs(cls)
-        if cls.publish_lock.locked() or any(
-                thread.name == "LensLedger-people-rename-publish" for thread in threading.enumerate()):
-            names.append("publishing names")
         if face_crop_lock.locked():
             names.append("indexing faces")
         # An automatic scan is still under way between one step and the next.
@@ -3550,9 +3611,12 @@ class SearchHandler(BaseHTTPRequestHandler):
                 return name, True
             imported_folders.check_name_free(folder, name)
             libraries = cls._libraries_holding(folder)
-            if cls._folder_rename_blockers():
+            if cls._folder_rename_blockers() or not cls.photo_file_lock.acquire(blocking=False):
                 return name, False
-            imported_folders.rename_folder(folder, name, libraries)
+            try:
+                imported_folders.rename_folder(folder, name, libraries)
+            finally:
+                cls.photo_file_lock.release()
             log_rename(record["folder"], record["folder"].with_name(name))
             console_log(f"Auto-import: renamed folder {folder.name} → {name}")
         return name, True
@@ -3637,8 +3701,6 @@ class SearchHandler(BaseHTTPRequestHandler):
     def import_database(self, _body):
         import zipfile
         busy = running_cancellable_jobs(type(self))
-        if type(self).publish_progress.get("state") == "running":
-            busy.append("publishing")
         if busy:
             raise ValueError(f"wait for {', '.join(busy)} to finish before importing")
         zip_path = choose_file("Choose a LensLedger export file", "ZIP files", "zip")
@@ -3646,6 +3708,11 @@ class SearchHandler(BaseHTTPRequestHandler):
             raise ValueError("no file selected")
         if not Path(zip_path).is_file():
             raise ValueError("selected file does not exist")
+        with SearchHandler.photo_file_lock:
+            self._import_database_from(Path(zip_path))
+
+    def _import_database_from(self, zip_path: Path):
+        import zipfile
         with zipfile.ZipFile(zip_path, "r") as zf:
             names = zf.namelist()
             if "manifest.json" not in names:
@@ -4437,7 +4504,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <div class="section description-section"><div class="section-title"><h2>Description</h2></div><p class="section-hint">Published with the photo. Describe what is actually in it.</p><textarea id="publishDescription" aria-label="Photo description" placeholder="Describe what is actually in this photo"></textarea><p class="publish-note" id="publishNote"></p></div>
 <details class="metadata-details" id="embeddedMetadata"><summary>Capture details</summary><p class="metadata-note">Read from the photo. Nothing here changes the file.</p><div class="metadata-readout" id="metadataReadout"></div></details>
 <div class="section" id="hiddenSection"><div class="section-title"><h2>Hidden tags</h2></div><p class="section-hint">Hidden for this photo only. Select a tag to bring it back.</p><div class="chips" id="hiddenTags"></div></div>
-<div class="publish-bar"><p class="publish-hint">Changes stay in LensLedger until you publish them to the photo.</p><div class="publish-actions"><button type="button" id="previewPublish">Preview &amp; publish</button><button type="button" class="secondary" id="restorePublish">Restore last publish</button></div><div class="status" id="status" role="status" aria-live="polite"></div></div>
+<div class="publish-bar"><p class="publish-hint">{viewer_write_hint()}</p><div class="publish-actions"><button type="button" id="previewPublish">Preview &amp; publish</button><button type="button" class="secondary" id="restorePublish">Restore last publish</button></div><div class="status" id="status" role="status" aria-live="polite"></div></div>
 </aside></section><div class="sidebar-backdrop" id="sidebarBackdrop"></div><div class="filmstrip-wrap"><button type="button" class="film-arrow film-arrow-left" id="filmArrowLeft" aria-label="Scroll the filmstrip left" hidden>&#8249;</button><section class="filmstrip" id="filmstrip" aria-label="Photos"></section><button type="button" class="film-arrow film-arrow-right" id="filmArrowRight" aria-label="Scroll the filmstrip right" hidden>&#8250;</button></div></main><div class="batch-bar" id="batchBar"><span class="batch-count" id="batchCount">0 selected</span><input id="batchTagInput" aria-label="Tags to add to selected photos" placeholder="Add tags to selected"><button type="button" id="batchAddTags">Add tags</button><select id="batchRating" aria-label="Rate selected"><option value="">Rate selected…</option><option value="5">★★★★★</option><option value="4">★★★★</option><option value="3">★★★</option><option value="2">★★</option><option value="1">★</option><option value="0">Clear rating</option></select><button type="button" class="danger" id="batchTrash">Trash selected</button><button type="button" class="secondary" id="batchClear">Clear</button></div><div class="toast" id="toast" role="status" aria-live="polite"></div>
 <div class="modal-backdrop" id="modalBackdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="modal-head"><h2 id="modalTitle"></h2><button type="button" class="modal-close" id="modalClose">Close</button></div><div id="modalBody"></div></section></div>
 <script src="{asset_url('js/person-picker.js')}" defer></script>
@@ -4456,7 +4523,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <main><section id="reviewArea"><div class="empty"><div><h2>Loading people…</h2><p>Preparing the next group of photos.</p></div></div></section></main>
 <div class="actionbar" id="actionbar" hidden><div class="actions"><button type="button" class="secondary" id="skipBatch">Skip these for now</button><button type="button" class="secondary" id="nextPerson">Next person</button><button type="button" class="secondary" id="deferPerson">Defer person 7 days</button><button type="button" class="secondary" id="undoBatch" disabled>Undo last batch</button><span class="spacer"></span><span><span class="selection-summary" id="selectionSummary"></span><span class="status" id="status"></span></span><button type="button" class="primary-action" id="confirmBatch">Save &amp; publish this group</button></div></div>
 <div class="lightbox" id="lightbox"><div class="lightbox-head"><span id="lightboxInfo" class="lightbox-info"></span><div class="lightbox-actions"><button type="button" class="secondary" id="lightboxToggle">Mark as wrong</button><span id="lightboxCorrectionArea" class="lightbox-correction" hidden><span id="lightboxPicker" class="lightbox-picker"></span><button type="button" class="secondary" id="lightboxNotAPerson">Not a person</button><button type="button" class="secondary" id="lightboxUnknownPerson">Unknown person</button></span></div><button type="button" class="secondary" id="closeLightbox">Close</button></div><div class="lightbox-photo" id="largePhotoBox"><img id="largePhoto" alt="Enlarged photo"><div class="lb-zoom-controls"><span class="lb-zoom-level">100%</span><button type="button" class="lb-zoom-reset">Reset zoom</button></div></div></div>
-<div class="saving-overlay" id="savingOverlay"><div class="saving-content"><div class="saving-spinner"></div><h2>Saving tags…</h2><p>Publishing metadata to your photos.</p></div></div>
+<div class="saving-overlay" id="savingOverlay"><div class="saving-content"><div class="saving-spinner"></div><h2>Saving decisions…</h2><p>{review_write_hint()}</p></div></div>
 <div class="toast" id="toast"></div>
 <script src="{asset_url('js/person-picker.js')}" defer></script>
 <script src="{asset_url('js/lightbox-zoom.js')}" defer></script>
@@ -4505,7 +4572,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <header><div class="topbar"><button type="button" class="menu-toggle" id="menuToggle" aria-label="Open menu">☰</button><img src="/logo.png?v={APP_VERSION}" alt=""><div class="identity"><strong>{APP_NAME}</strong><small>Publish photos</small></div><span class="top-spacer"></span><span class="progress" id="globalProgress"></span><button type="button" class="theme-toggle" aria-label="Toggle theme"></button><span class="version">v{APP_VERSION}</span></div></header>
 {nav_menu("publish", str(self.library_root))}
 <main>
-<p class="intro">Changes made in LensLedger are saved in its database straight away. <strong>Write outstanding tags</strong> puts them into your photos, so other apps (Lightroom, Google Photos, etc.) can read them.</p>
+<p class="intro">{publish_intro()}</p>
 <section class="card" id="writeTagsSection">
 <h3>Write tags to photos</h3>
 <p>Writes names, tags, subjects, text found in pictures and star ratings to every photo that has changed since it was last written. Photos with newly named people go first. A caption or title already in a photo is not erased. Choose whether tags go inside the photo files or into sidecar files in <a href="/settings#metadata-publishing">Settings</a>. Anything a file cannot carry is listed below the buttons.</p>
@@ -4520,6 +4587,8 @@ class SearchHandler(BaseHTTPRequestHandler):
 <div class="write-tags-status" id="writeTagsStatus" hidden></div>
 <div class="progress-bar-track" id="writeTagsBarWrap" hidden><div class="progress-bar-fill" id="writeTagsBar"></div></div>
 <div class="write-tags-report" id="writeTagsReport" hidden></div>
+<p class="queue-status" id="queueStatus" role="status" hidden></p>
+<div class="write-tags-report" id="notWritten" hidden></div>
 </section>
 <section class="card" id="activitySection">
 <h3>Activity log</h3>
@@ -4548,7 +4617,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                    JOIN people p ON p.id = ap.person_id
                    JOIN assets a ON a.id = ap.asset_id
                    WHERE ap.state = 'confirmed' AND ap.published_at IS NULL AND a.in_review_bin = 0
-                     AND {_PUBLISHABLE_SQL}
+                     AND {_PUBLISHABLE_SQL}{_not_queued_sql()}
                    GROUP BY p.id
                    ORDER BY pending DESC"""
             ).fetchall()
@@ -4557,99 +4626,10 @@ class SearchHandler(BaseHTTPRequestHandler):
                    FROM asset_people ap
                    JOIN assets a ON a.id = ap.asset_id
                    WHERE ap.state = 'confirmed' AND ap.published_at IS NULL AND a.in_review_bin = 0
-                     AND {_PUBLISHABLE_SQL}"""
+                     AND {_PUBLISHABLE_SQL}{_not_queued_sql()}"""
             ).fetchone()[0]
         people = [{"person_id": r["person_id"], "name": r["name"], "pending": r["pending"]} for r in rows]
         self.send_json({"ok": True, "people": people, "total_photos": total_photos})
-
-    def publish_run(self, body):
-        handler = SearchHandler
-        if not handler.publish_lock.acquire(blocking=False):
-            raise ValueError("Publishing is already running")
-        try:
-            # Read under the write-tags lock, which also covers the moment a
-            # tag run claims itself, so the two cannot both start.
-            with handler.write_tags_lock:
-                tags_running = handler.write_tags_job.get("state") == "running"
-                tags_checking = handler.write_tags_job.get("phase") == "checking"
-            if tags_running and tags_checking:
-                raise ValueError("Photos are being checked for tags to write. Wait for that to finish, "
-                                 "or stop it, before publishing names")
-            if tags_running:
-                raise ValueError("Tags are being written to the photos. Wait for that to finish before publishing names")
-            return self._publish_run(body)
-        finally:
-            handler.publish_progress = {"state": "idle", "done": 0, "total": 0, "current": ""}
-            handler.publish_lock.release()
-
-    def _publish_run(self, body):
-        person_ids = body.get("person_ids")
-        with self.db() as con:
-            if person_ids:
-                placeholders = ",".join("?" * len(person_ids))
-                asset_ids = [r["asset_id"] for r in con.execute(
-                    f"""SELECT DISTINCT ap.asset_id FROM asset_people ap
-                        JOIN assets a ON a.id = ap.asset_id
-                        WHERE ap.person_id IN ({placeholders})
-                              AND ap.state = 'confirmed' AND ap.published_at IS NULL
-                              AND a.in_review_bin = 0 AND {_PUBLISHABLE_SQL}""",
-                    [int(pid) for pid in person_ids],
-                ).fetchall()]
-            else:
-                asset_ids = [r["asset_id"] for r in con.execute(
-                    f"""SELECT DISTINCT ap.asset_id FROM asset_people ap
-                       JOIN assets a ON a.id = ap.asset_id
-                       WHERE ap.state = 'confirmed' AND ap.published_at IS NULL
-                             AND a.in_review_bin = 0 AND {_PUBLISHABLE_SQL}"""
-                ).fetchall()]
-        total = len(asset_ids)
-        if not total:
-            console_log("Publish people metadata: nothing to publish — every confirmed name is already in its photo")
-            self.send_json({"ok": True, "published": 0, "total": 0})
-            return
-        action = Action("Publish people metadata", f"{total:,} photos with names not yet written")
-        write_settings = publish_write_settings()
-        SearchHandler.publish_progress = {"state": "running", "done": 0, "total": total, "current": ""}
-        published = 0
-        failed: list[dict] = []
-        skipped = 0
-        for i, asset_id in enumerate(asset_ids):
-            current_path = ""
-            try:
-                with self.db() as con:
-                    result = self._publish_people_per_settings(con, asset_id, write_settings)
-                    if result:
-                        published += 1
-                        current_path = result['relative_path']
-                        names = ", ".join(result["people"]) if result.get("people") else "(no names)"
-                        action.progress(f"wrote {current_path} — {names}")
-                    else:
-                        skipped += 1
-                        asset = self.get_active_asset(con, asset_id)
-                        current_path = asset["relative_path"]
-                        action.failure(current_path, "not a file type that can carry embedded names")
-                        failed.append({"path": current_path, "reason": "Not a publishable file type",
-                                       **explain_failure("Not a publishable file type", current_path)})
-            except Exception as exc:
-                reason = str(exc) or type(exc).__name__
-                try:
-                    with self.db() as con:
-                        asset = self.get_active_asset(con, asset_id)
-                        current_path = asset["relative_path"]
-                except Exception:
-                    current_path = f"(asset id {asset_id})"
-                action.failure(current_path, reason)
-                failed.append({"path": current_path, "reason": reason,
-                               **explain_failure(reason, current_path)})
-            done = i + 1
-            SearchHandler.publish_progress = {"state": "running", "done": done, "total": total, "current": current_path}
-            action.progress(f"{done:,} of {total:,} photos")
-        SearchHandler.publish_progress = {"state": "idle", "done": 0, "total": 0, "current": ""}
-        summary = f"{published:,} of {total:,} photos updated"
-        if failed:
-            summary += f", {len(failed):,} failed or skipped"
-        action.finish(summary)
-        self.send_json({"ok": True, "published": published, "total": total, "failed": failed})
 
     def asset_detail(self, params):
         try:
@@ -4779,18 +4759,10 @@ class SearchHandler(BaseHTTPRequestHandler):
         excluded = {row[0].casefold() for row in con.execute(
             "SELECT tag FROM asset_tag_exclusions WHERE relative_path=?", (asset["relative_path"],)
         )}
-        keywords: list[str] = []
-        seen: set[str] = set()
-        for row in con.execute(
-            """SELECT t.name FROM asset_tags at JOIN tags t ON t.id=at.tag_id
-               WHERE at.asset_id=? AND at.source NOT IN ('subject','embedded_people')
-               ORDER BY t.name""", (asset_id,)
-        ):
-            key = row["name"].casefold()
-            if key not in excluded and key not in seen:
-                keywords.append(row["name"]); seen.add(key)
+        name_edits = self._name_edits(tag_queue.edits(con, asset_id))
+        keywords = self._keywords_for_file(con, asset_id, excluded, name_edits)
         subject = annotation["subject"] if annotation else ""
-        people = self._people_for_file(con, asset_id, excluded)
+        people = self._people_for_file(con, asset_id, excluded, name_edits)
         before_fields = _exiftool_values(path)
         before_fields.pop("SourceFile", None)
         after_fields = {
@@ -4812,7 +4784,35 @@ class SearchHandler(BaseHTTPRequestHandler):
         }
 
     @staticmethod
-    def _people_for_file(con: sqlite3.Connection, asset_id: int, excluded: set[str]) -> list[str]:
+    def _name_edits(edits) -> dict:
+        return {row["name"].casefold(): row for row in edits if row["kind"] == "name"}
+
+    @staticmethod
+    def _keywords_for_file(con: sqlite3.Connection, asset_id: int, excluded: set[str],
+                           name_edits: dict) -> list[str]:
+        """The photo's tags, without the hidden ones or a name the next write
+        has to take out of it."""
+        keywords: list[str] = []
+        seen: set[str] = set()
+        for row in con.execute(
+            """SELECT t.name, at.source FROM asset_tags at JOIN tags t ON t.id=at.tag_id
+               WHERE at.asset_id=? AND at.source NOT IN ('subject','embedded_people')
+               ORDER BY t.name""", (asset_id,)
+        ):
+            key = row["name"].casefold()
+            edit = name_edits.get(key)
+            if row["source"] == "embedded_xmp" and edit is not None and not edit["keyword"]:
+                continue
+            if key not in excluded and key not in seen:
+                keywords.append(row["name"]); seen.add(key)
+        for key, edit in name_edits.items():
+            if edit["keyword"] and key not in excluded and key not in seen:
+                keywords.append(edit["name"]); seen.add(key)
+        return keywords
+
+    @staticmethod
+    def _people_for_file(con: sqlite3.Connection, asset_id: int, excluded: set[str],
+                         name_edits: dict) -> list[str]:
         """Confirmed people, then any other names the file already carried.
 
         A photo can name people LensLedger has not been told about yet --
@@ -4832,8 +4832,14 @@ class SearchHandler(BaseHTTPRequestHandler):
                WHERE at.asset_id=? AND at.source='embedded_people' ORDER BY t.name""", (asset_id,)
         ):
             key = row[0].casefold()
+            edit = name_edits.get(key)
+            if edit is not None and not edit["person"]:
+                continue
             if key not in seen and key not in excluded:
                 people.append(row[0]); seen.add(key)
+        for key, edit in name_edits.items():
+            if edit["person"] and key not in seen and key not in excluded:
+                people.append(edit["name"]); seen.add(key)
         return people
 
     @staticmethod
@@ -4844,151 +4850,6 @@ class SearchHandler(BaseHTTPRequestHandler):
             return []
         text = str(value).strip()
         return [text] if text else []
-
-    def _publish_people_to_sidecar(self, con: sqlite3.Connection, asset_id: int):
-        """Write a photo's tags to its sidecar file and mark its names published.
-
-        Nothing inside the photo changes, so there is no safety copy to make.
-        Raises SidecarRefused when the sidecar cannot be written.
-        """
-        data = self._gather_write_tags_data(con, int(asset_id))
-        write_photo_sidecar(data["path"], data)
-        con.execute(
-            "UPDATE asset_people SET published_at=? WHERE asset_id=? AND state='confirmed'",
-            (utc_now(), asset_id),
-        )
-        return {"path": data["path"], "filename": data["asset"]["filename"],
-                "relative_path": data["asset"]["relative_path"], "people": data["people"]}
-
-    def _publish_people_per_settings(self, con: sqlite3.Connection, asset_id: int, settings: dict):
-        """Publish one photo's names the way Settings says that file type is written.
-
-        Returns the result dict, or raises ValueError saying why nothing was written.
-        """
-        asset = self.get_active_asset(con, int(asset_id))
-        suffix = Path(asset["relative_path"]).suffix
-        embed, sidecar = write_plan(suffix, "", settings)
-        if not embed and not sidecar:
-            raise ValueError(f"{suffix or 'This file type'} files are set to get neither embedded tags "
-                             "nor a sidecar file in Settings")
-        if not embed:
-            try:
-                return self._publish_people_to_sidecar(con, asset_id)
-            except SidecarRefused as refused:
-                raise ValueError(f"sidecar file — {refused}") from refused
-        result = self._publish_people_metadata(con, asset_id)
-        if result and sidecar:
-            try:
-                self._publish_people_to_sidecar(con, asset_id)
-            except SidecarRefused as refused:
-                raise ValueError(f"the names were written into the photo, but the sidecar file was not — {refused}") from refused
-        return result
-
-    def _publish_people_metadata(self, con: sqlite3.Connection, asset_id: int,
-                                 remove_names=(), review_action_id=None,
-                                 operation="people"):
-        asset = self.get_active_asset(con, int(asset_id))
-        path = (self.library_root / Path(asset["relative_path"])).resolve()
-        path.relative_to(self.library_root)
-        if path.suffix.lower() not in PUBLISHABLE_EXTENSIONS or not path.is_file():
-            return None
-
-        before = _exiftool_values(path)
-        before.pop("SourceFile", None)
-        excluded = {row[0].casefold() for row in con.execute(
-            "SELECT tag FROM asset_tag_exclusions WHERE relative_path=?", (asset["relative_path"],)
-        )}
-        removed = {clean_tag(str(name)).casefold() for name in remove_names if clean_tag(str(name))}
-        blocked = excluded | removed
-
-        keywords: list[str] = []
-        keyword_keys: set[str] = set()
-        for field in ("XMP-dc:Subject", "IPTC:Keywords", "XMP-microsoft:LastKeywordXMP"):
-            for value in self._metadata_values(before.get(field)):
-                key = value.casefold()
-                if key not in blocked and key not in keyword_keys:
-                    keywords.append(value); keyword_keys.add(key)
-
-        people: list[str] = []
-        people_keys: set[str] = set()
-        for value in self._metadata_values(before.get("XMP-iptcExt:PersonInImage")):
-            key = value.casefold()
-            if key not in blocked and key not in people_keys:
-                people.append(value); people_keys.add(key)
-        for row in con.execute(
-            """SELECT p.name FROM asset_people ap JOIN people p ON p.id=ap.person_id
-               WHERE ap.asset_id=? AND ap.state='confirmed' ORDER BY p.name COLLATE NOCASE""",
-            (asset_id,),
-        ):
-            key = row["name"].casefold()
-            if key not in people_keys:
-                people.append(row["name"]); people_keys.add(key)
-            if key not in keyword_keys:
-                keywords.append(row["name"]); keyword_keys.add(key)
-
-        after = {
-            "XMP-dc:Subject": keywords,
-            "IPTC:Keywords": keywords,
-            "XMP-microsoft:LastKeywordXMP": keywords,
-            "XMP-iptcExt:PersonInImage": people,
-        }
-        timestamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        relative = Path(asset["relative_path"])
-        backup = (metadata_backup_root() / relative.parent /
-                  metadata_backups.backup_name(relative.stem, "before-people-", timestamp, relative.suffix)).resolve()
-        backup.relative_to(metadata_backup_root().resolve())
-        backup.parent.mkdir(parents=True, exist_ok=True)
-        before_pixels = _pixel_hash(path)
-        shutil.copy2(path, backup)
-        if backup.stat().st_size != path.stat().st_size:
-            backup.unlink(missing_ok=True)
-            raise ValueError(f"The safety backup could not be verified for {asset['filename']}")
-
-        clear_arguments = [
-            *EXIFTOOL_WRITE_OPTIONS,
-            "-XMP-dc:Subject=", "-IPTC:Keywords=", "-XMP-microsoft:LastKeywordXMP=",
-            "-XMP-iptcExt:PersonInImage=",
-        ]
-        add_arguments = [*EXIFTOOL_WRITE_OPTIONS]
-        for keyword in keywords:
-            add_arguments.extend([
-                f"-XMP-dc:Subject+={keyword}", f"-IPTC:Keywords+={keyword}",
-                f"-XMP-microsoft:LastKeywordXMP+={keyword}",
-            ])
-        for person in people:
-            add_arguments.append(f"-XMP-iptcExt:PersonInImage+={person}")
-        try:
-            _run_exiftool_write(clear_arguments, path)
-            if keywords or people:
-                _run_exiftool_write(add_arguments, path)
-            if _pixel_hash(path) != before_pixels:
-                raise ValueError(f"Pixel verification failed for {asset['filename']}")
-        except Exception:
-            shutil.copy2(backup, path)
-            raise
-
-        stat = path.stat()
-        now = utc_now()
-        con.execute(
-            """INSERT INTO metadata_publications
-               (asset_id,relative_path,backup_path,before_json,after_json,
-                operation,review_action_id,published_at,completed_at)
-               VALUES (?,?,?,?,?,?,?,?,?)""",
-            (asset_id, asset["relative_path"], str(backup), json.dumps(before),
-             json.dumps(after), operation, review_action_id, now, now),
-        )
-        con.execute(
-            "UPDATE assets SET size_bytes=?,mtime_ns=?,content_hash=?,metadata_scanned=1,indexed_at=? WHERE id=?",
-            (stat.st_size, stat.st_mtime_ns, content_hash(path), utc_now(), asset_id),
-        )
-        store_embedded_tags(con, asset_id, keywords, people)
-        rebuild_search_row(con, asset_id)
-        con.execute(
-            "UPDATE asset_people SET published_at=? WHERE asset_id=? AND state='confirmed'",
-            (utc_now(), asset_id),
-        )
-        return {"path": path, "backup": backup, "filename": asset["filename"],
-                "relative_path": asset["relative_path"], "people": people}
 
     # Which metadata categories the embedded route writes, and the fields each
     # one lands in. Kept as data so a category cannot be dropped silently: the
@@ -5002,12 +4863,8 @@ class SearchHandler(BaseHTTPRequestHandler):
     }
 
     def _write_embedded_metadata(self, con: sqlite3.Connection, asset_id: int, data: dict) -> dict:
-        """Write every gathered category into the photo itself.
-
-        The people-publish route deliberately preserves whatever keywords the
-        file already carried; this route is the opposite -- it makes the file
-        match what LensLedger holds, which is what "Write outstanding tags" offers.
-        """
+        """Write every gathered category into the photo itself, so the file
+        matches what LensLedger holds."""
         asset = data["asset"]
         path = data["path"]
         if not path.is_file():
@@ -5044,8 +4901,8 @@ class SearchHandler(BaseHTTPRequestHandler):
             after.update(dict.fromkeys(self.EMBEDDED_CATEGORY_FIELDS["description"], description))
         if write_subject:
             after.update(dict.fromkeys(self.EMBEDDED_CATEGORY_FIELDS["subject"], subject))
-        if rating:
-            after["XMP-xmp:Rating"] = rating
+        if rating or data["clear_rating"]:
+            after["XMP-xmp:Rating"] = rating or ""
 
         timestamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         relative = Path(asset["relative_path"])
@@ -5095,10 +4952,11 @@ class SearchHandler(BaseHTTPRequestHandler):
             for field in self.EMBEDDED_CATEGORY_FIELDS["subject"]:
                 arguments.append(f"-{field}={subject}")
         # An unrated photo passes no rating argument: a rating another program
-        # wrote into the file is left as it is, never cleared or set to 0.
-        if rating:
+        # wrote into the file is left as it is, never cleared or set to 0. A
+        # rating cleared here is the exception, and is taken out.
+        if rating or data["clear_rating"]:
             for field in self.EMBEDDED_CATEGORY_FIELDS["rating"]:
-                arguments.append(f"-{field}={rating}")
+                arguments.append(f"-{field}={rating or ''}")
 
         try:
             _run_exiftool_write(arguments, path)
@@ -5115,22 +4973,23 @@ class SearchHandler(BaseHTTPRequestHandler):
             subject if write_subject else "", rating)
         if rating and "rating" in written["written"]:
             record_file_rating(con, asset["relative_path"], rating)
+        elif data["clear_rating"]:
+            record_file_rating(con, asset["relative_path"], 0)
 
         stat = path.stat()
         con.execute(
             "UPDATE metadata_publications SET completed_at=? WHERE id=?",
             (utc_now(), publication_id),
         )
+        # A file something else changed since the last scan keeps no modification
+        # time here, so that the next scan still reads the rest of what changed.
         con.execute(
             "UPDATE assets SET size_bytes=?,mtime_ns=?,content_hash=?,metadata_scanned=1,indexed_at=? WHERE id=?",
-            (stat.st_size, stat.st_mtime_ns, content_hash(path), utc_now(), asset_id),
+            (stat.st_size, 0 if data["file_changed"] else stat.st_mtime_ns, content_hash(path),
+             utc_now(), asset_id),
         )
         store_embedded_tags(con, asset_id, keywords, people)
         rebuild_search_row(con, asset_id)
-        con.execute(
-            "UPDATE asset_people SET published_at=? WHERE asset_id=? AND state='confirmed'",
-            (utc_now(), asset_id),
-        )
         return {
             "backup": backup,
             "written": written["written"],
@@ -5196,8 +5055,12 @@ class SearchHandler(BaseHTTPRequestHandler):
             return text.replace("\r\n", "\n").replace("\r", "\n").strip()
 
         ours = {comparable(current)}
+        # A description typed into "Publish metadata" (recorded as "full") was
+        # chosen by hand, and is kept like one another program wrote.
         for row in con.execute(
-                "SELECT after_json FROM metadata_publications WHERE relative_path=?", (relative_path,)):
+                """SELECT after_json FROM metadata_publications
+                   WHERE relative_path=? AND NOT (operation='full' AND ?='description')""",
+                (relative_path, category)):
             recorded = json.loads(row["after_json"] or "{}")
             for field in fields:
                 ours.update(comparable(value) for value in self._metadata_values(recorded.get(field)))
@@ -5213,16 +5076,6 @@ class SearchHandler(BaseHTTPRequestHandler):
                 return True
         return False
 
-    @staticmethod
-    def _restore_people_batch(published):
-        # A photo that cannot carry names yields no record to restore.
-        for item in reversed([entry for entry in published if entry]):
-            try:
-                shutil.copy2(item["backup"], item["path"])
-                item["backup"].unlink(missing_ok=True)
-            except OSError:
-                pass
-
     def preview_publish(self, body):
         asset_id = int(body["id"])
         description = str(body.get("description", "")).strip()[:2000]
@@ -5234,6 +5087,7 @@ class SearchHandler(BaseHTTPRequestHandler):
         asset_id = int(body["id"])
         description = str(body.get("description", "")).strip()[:2000]
         with self.db() as con:
+            name_edits = [row["id"] for row in tag_queue.edits(con, asset_id) if row["kind"] == "name"]
             asset, path, preview = self._publication_values(con, asset_id, description)
             if body.get("expected_after") != preview["after"]:
                 raise ValueError("The metadata changed after the preview. Please preview it again.")
@@ -5289,6 +5143,9 @@ class SearchHandler(BaseHTTPRequestHandler):
             )
             store_embedded_tags(con, asset_id, after["keywords"], after["people"])
             rebuild_search_row(con, asset_id)
+            # Names were written here, but not the rating, so a photo waiting
+            # to be written stays waiting.
+            tag_queue.edits_done(con, name_edits)
         self.send_json({"ok": True, "backup": str(backup), "message": "Metadata published and picture pixels verified"})
 
     @staticmethod
@@ -5341,6 +5198,8 @@ class SearchHandler(BaseHTTPRequestHandler):
             (int(asset["id"]),),
         )
         rebuild_search_row(con, int(asset["id"]))
+        # Putting the photo back is not followed by writing it again unasked.
+        tag_queue.finished(con, int(asset["id"]))
 
     def settle_interrupted_writes(self, body):
         """The two answers to "N photos were being written when LensLedger
@@ -5368,6 +5227,8 @@ class SearchHandler(BaseHTTPRequestHandler):
                         continue
                 con.execute("UPDATE metadata_publications SET completed_at=? WHERE id=?", (now, record["id"]))
                 kept += 1
+                if record["asset_id"] and tag_queue.token_for(con, int(record["asset_id"])):
+                    self._queue_writes(con, [record["asset_id"]])
         if choice == "restore":
             message = f"Put back {restored:,} photo{'s' if restored != 1 else ''} from the safety copies."
             if failed:
@@ -5419,6 +5280,9 @@ class SearchHandler(BaseHTTPRequestHandler):
                     "UPDATE assets SET size_bytes=?,mtime_ns=?,content_hash=?,metadata_scanned=1,indexed_at=? WHERE id=?",
                     (stat.st_size, stat.st_mtime_ns, content_hash(path), utc_now(), int(row["id"])),
                 )
+                # A photo that could not be written is tried again once repaired.
+                if tag_queue.token_for(con, int(row["id"])):
+                    self._queue_writes(con, [row["id"]])
         console_log(f"Repair a photo: repaired {rel} — safety copy kept")
         self.send_json({"ok": True, "message": f"Repaired — backup saved", "backup": str(backup)})
 
@@ -5456,46 +5320,45 @@ class SearchHandler(BaseHTTPRequestHandler):
         if read_file:
             path = path.resolve()
             path.relative_to(self.library_root)
-        # The embedded write makes the file match what is gathered here, so
-        # keywords another program put in the file must be read in first --
-        # otherwise a file type LensLedger has only just learned to read
-        # would lose them.
-        if (read_file and asset["tags_scanned"] < EMBEDDED_TAGS_VERSION
-                and path.suffix.lower() in EMBEDDED_TAG_EXTENSIONS and path.is_file()
-                and not is_cloud_placeholder(path.stat(), path)):
-            refresh_embedded_tags(con, asset_id, path)
-        # A rating changed in another program since the last scan must not be
-        # overwritten by the stale one held here, so settle the two first.
+        # The embedded write makes the file match what is gathered here, so what
+        # the file holds must be read in first when LensLedger has not seen it:
+        # otherwise keywords another program added since the last scan, or of a
+        # kind only just learned, would be lost.
+        file_changed = False
         if (read_file and path.suffix.lower() in EMBEDDED_TAG_EXTENSIONS and path.is_file()
                 and not is_cloud_placeholder(path.stat(), path)):
-            file_rating = extract_embedded_rating(path)
-            if file_rating is not None:
-                sync_rating_from_file(con, asset["relative_path"], file_rating)
+            stat = path.stat()
+            file_changed = (stat.st_size, stat.st_mtime_ns) != (asset["size_bytes"], asset["mtime_ns"])
+            if file_changed or asset["tags_scanned"] < EMBEDDED_TAGS_VERSION:
+                self._read_file_tags(con, asset_id, path)
+            else:
+                # A rating changed in another program must not be overwritten
+                # by the stale one held here, so settle the two first.
+                file_rating = extract_embedded_rating(path)
+                if file_rating is not None:
+                    sync_rating_from_file(con, asset["relative_path"], file_rating)
 
+        # Read before the people they go with: a change made meanwhile is then
+        # either seen whole or left for the next write.
+        edits = tag_queue.edits(con, asset_id)
+        name_edits = self._name_edits(edits)
         excluded = {row[0].casefold() for row in con.execute(
             "SELECT tag FROM asset_tag_exclusions WHERE relative_path=?", (asset["relative_path"],)
         )}
 
-        keywords: list[str] = []
-        seen: set[str] = set()
-        for row in con.execute(
-            """SELECT t.name FROM asset_tags at JOIN tags t ON t.id=at.tag_id
-               WHERE at.asset_id=? AND at.source NOT IN ('subject','embedded_people')
-               ORDER BY t.name""", (asset_id,)
-        ):
-            key = row["name"].casefold()
-            # A tag with no letters or digits -- "." from a library-root folder,
-            # say -- is punctuation, not a keyword worth writing into a photo.
-            if not any(character.isalnum() for character in row["name"]):
-                continue
-            if key not in excluded and key not in seen:
-                keywords.append(row["name"]); seen.add(key)
-
-        people = self._people_for_file(con, asset_id, excluded)
+        people = self._people_for_file(con, asset_id, excluded, name_edits)
+        # A person's name is written as it is spelled now; the tag list keeps
+        # the capitals a name first had.
+        spelled = {name.casefold(): name for name in people}
+        # A tag with no letters or digits -- "." from a library-root folder,
+        # say -- is punctuation, not a keyword worth writing into a photo.
+        keywords = [spelled.get(name.casefold(), name)
+                    for name in self._keywords_for_file(con, asset_id, excluded, name_edits)
+                    if any(character.isalnum() for character in name)]
+        seen = {name.casefold() for name in keywords}
         for name in people:
-            key = name.casefold()
-            if key not in seen:
-                keywords.append(name); seen.add(key)
+            if name.casefold() not in seen:
+                keywords.append(name); seen.add(name.casefold())
 
         text_row = con.execute(
             "SELECT ocr_text, caption FROM text_data WHERE asset_id=?", (asset_id,)
@@ -5508,17 +5371,61 @@ class SearchHandler(BaseHTTPRequestHandler):
             "SELECT subject FROM asset_annotations WHERE relative_path=?", (asset["relative_path"],)
         ).fetchone()
         subject = annotation["subject"] if annotation else ""
+        rating = asset_rating(con, asset["relative_path"])
 
         return {
             "asset": asset, "path": path, "keywords": keywords,
             "people": people, "description": description, "subject": subject,
-            "rating": asset_rating(con, asset["relative_path"]),
+            "rating": rating,
+            "clear_rating": not rating and any(row["kind"] == "rating" for row in edits),
+            "edit_ids": [row["id"] for row in edits],
+            "file_changed": file_changed,
         }
+
+    @staticmethod
+    def _read_file_tags(con, asset_id: int, path: Path) -> None:
+        # A photo something else is holding reads as having no tags, which
+        # would then be written over the ones it has.
+        with path.open("rb") as stream:
+            stream.read(1)
+        refresh_embedded_tags(con, asset_id, path)
+
+    def _reread_if_changed(self, con, asset) -> None:
+        """Take in a photo's embedded tags if the file is not the one last read."""
+        path = self.library_root / Path(asset["relative_path"])
+        try:
+            if path.suffix.lower() not in EMBEDDED_TAG_EXTENSIONS or not path.is_file():
+                return
+            stat = path.stat()
+            if is_cloud_placeholder(stat, path):
+                return
+            if ((stat.st_size, stat.st_mtime_ns) != (asset["size_bytes"], asset["mtime_ns"])
+                    or asset["tags_scanned"] < EMBEDDED_TAGS_VERSION):
+                self._read_file_tags(con, int(asset["id"]), path)
+        except OSError:
+            return
+
+    @staticmethod
+    def _embedded_carries(con, asset_id: int, name: str) -> dict:
+        """Whether the photo file holds `name` as a keyword and among its people."""
+        found = {row[0] for row in con.execute(
+            """SELECT at.source FROM asset_tags at JOIN tags t ON t.id=at.tag_id
+               WHERE at.asset_id=? AND t.name=? COLLATE NOCASE
+                     AND at.source IN ('embedded_xmp','embedded_people')""", (asset_id, name))}
+        return {"keyword": "embedded_xmp" in found, "person": "embedded_people" in found}
+
+    def _file_carries(self, con, asset_id: int, name: str) -> dict:
+        """As _embedded_carries, once any write still to come has had its say."""
+        edit = tag_queue.name_edit(con, asset_id, name)
+        if edit:
+            return {"keyword": bool(edit["keyword"]), "person": bool(edit["person"])}
+        return self._embedded_carries(con, asset_id, name)
 
     def write_tags_to_photo(self, body):
         asset_id = int(body["id"])
         write_mode = str(body.get("write_mode", "") or "")
         with self.db() as con:
+            token = tag_queue.token_for(con, asset_id)
             data = self._gather_write_tags_data(con, asset_id)
             path = data["path"]
             if path.suffix.lower() not in PUBLISHABLE_EXTENSIONS and write_mode == "embedded":
@@ -5559,6 +5466,8 @@ class SearchHandler(BaseHTTPRequestHandler):
                     + (", ".join(outcome["written"]) or "nothing to write")
                     + (f"; not carried: {missed}" if missed else "")
                 )
+
+            self._record_written(con, asset_id, token, data["edit_ids"])
 
         self.send_json(result)
 
@@ -5687,8 +5596,6 @@ class SearchHandler(BaseHTTPRequestHandler):
         with handler.write_tags_lock:
             if handler.write_tags_job.get("state") == "running":
                 raise ValueError("Tag writing is already running")
-            if handler.publish_lock.locked():
-                raise ValueError("Names are being published to the photos. Wait for that to finish before writing tags")
             previous = handler.write_tags_job
             claim = {
                 "state": "running", "phase": phase, "message": message,
@@ -5728,7 +5635,10 @@ class SearchHandler(BaseHTTPRequestHandler):
             return [r[0] for r in con.execute(
                 """SELECT a.id FROM assets a
                    WHERE a.in_review_bin = 0 AND a.media_type = 'image'
-                   AND (EXISTS (SELECT 1 FROM asset_tags at WHERE at.asset_id = a.id AND at.source IN ('semantic_auto','folder_rule','asset_rule','subject','embedded_xmp','embedded_people'))
+                   AND (a.tags_written IS NOT NULL
+                        OR EXISTS (SELECT 1 FROM tag_write_queue q WHERE q.asset_id = a.id)
+                        OR EXISTS (SELECT 1 FROM tag_write_edits e WHERE e.asset_id = a.id)
+                        OR EXISTS (SELECT 1 FROM asset_tags at WHERE at.asset_id = a.id AND at.source IN ('semantic_auto','folder_rule','asset_rule','subject','embedded_xmp','embedded_people'))
                         OR EXISTS (SELECT 1 FROM asset_people ap WHERE ap.asset_id = a.id AND ap.state = 'confirmed')
                         OR EXISTS (SELECT 1 FROM text_data td WHERE td.asset_id = a.id AND td.ocr_text <> '')
                         OR EXISTS (SELECT 1 FROM asset_ratings r WHERE r.relative_path = a.relative_path AND r.rating > 0))"""
@@ -5772,17 +5682,20 @@ class SearchHandler(BaseHTTPRequestHandler):
             return {**plan, "action": "skip", "reason": (
                 f"{path.suffix or 'this file type'} files are set to get neither "
                 "embedded tags nor a sidecar file in Settings")}
+        # Something still to be taken out of the file or put back means a write
+        # whatever the last one recorded.
+        pending = bool(tag_queue.edits(con, asset_id))
         if data is None:
-            if not self._may_be_current(asset, path):
+            if pending or not self._may_be_current(asset, path):
                 return {**plan, "action": "write", "embedded_current": False}
             data = self._gather_write_tags_data(con, asset_id, read_file=False)
         fingerprint = self._write_tags_fingerprint(data, mode)
-        if self._tags_already_written(data["asset"], fingerprint, path):
+        if not pending and self._tags_already_written(data["asset"], fingerprint, path):
             return {**plan, "action": "current"}
         # Only the sidecar choice changed since the last write: the tags inside
         # the photo are already these, so the photo is not rewritten or copied
         # -- its sidecar is just written or moved aside.
-        embedded_current = embed and any(
+        embedded_current = not pending and embed and any(
             self._tags_already_written(
                 data["asset"], self._write_tags_fingerprint(data, earlier), path)
             for earlier in ("embedded", "both"))
@@ -5837,6 +5750,7 @@ class SearchHandler(BaseHTTPRequestHandler):
             copied: list[str] = []
             skipped: list[dict] = []
             settled: list[int] = []
+            done_with: list[int] = []
             up_to_date = 0
             # One connection for the whole check: opening the library once per
             # photo costs far more than the questions asked of it.
@@ -5844,6 +5758,8 @@ class SearchHandler(BaseHTTPRequestHandler):
                 unwritten_names = {row[0] for row in con.execute(
                     """SELECT DISTINCT asset_id FROM asset_people
                        WHERE state='confirmed' AND published_at IS NULL""")}
+                queued = {row[0]: row[1] for row in con.execute(
+                    "SELECT asset_id, token FROM tag_write_queue")}
                 for index, asset_id in enumerate(asset_ids, 1):
                     if SearchHandler.write_tags_cancel.is_set():
                         action.cancelled(f"{index - 1:,} of {total:,} photos checked, nothing written")
@@ -5856,6 +5772,8 @@ class SearchHandler(BaseHTTPRequestHandler):
                         # The run meets the same problem and reports it by name.
                         needed.append(asset_id)
                     else:
+                        if plan["action"] != "write" and asset_id in queued:
+                            done_with.append(asset_id)
                         if plan["action"] == "skip":
                             skipped.append({"path": plan["asset"]["relative_path"],
                                             "error": plan["reason"]})
@@ -5872,6 +5790,8 @@ class SearchHandler(BaseHTTPRequestHandler):
                         report("running", f"Checking which photos need writing… {index:,} of {total:,}",
                                index, up_to_date, skipped)
                 self._mark_names_published(con, settled)
+                for asset_id in done_with:
+                    tag_queue.finished(con, asset_id, queued[asset_id])
 
             # Newly named people go first, so stopping a long run early still
             # leaves those written.
@@ -6000,107 +5920,36 @@ class SearchHandler(BaseHTTPRequestHandler):
                 if SearchHandler.write_tags_cancel.is_set():
                     cancelled = True
                     break
-                relative = f"photo {asset_id}"
-                spare_copy = None
+                outcome = self._new_outcome(f"photo {asset_id}")
+                error = ""
                 try:
-                    with self.db() as con:
-                        plan = self._plan_tag_write(con, int(asset_id), write_mode, settings)
-                        data = plan["data"]
-                        relative = data["asset"]["relative_path"]
-                        path = data["path"]
-                        can_embed = path.suffix.lower() in PUBLISHABLE_EXTENSIONS
-                        embed, sidecar = plan["embed"], plan["sidecar"]
-                        if plan["action"] == "skip":
-                            skipped.append({"path": relative, "error": plan["reason"]})
-                            raise _AlreadyWritten
-                        if plan["action"] == "current":
-                            up_to_date += 1
-                            self._mark_names_published(con, [asset_id])
-                            con.commit()
-                            raise _AlreadyWritten
-                        fingerprint = plan["fingerprint"]
-                        embedded_current = plan["embedded_current"]
-                        if write_mode in ("embedded", "both") and not can_embed:
-                            suffix = path.suffix or "this file type"
-                            reason = (f"{suffix} files cannot carry embedded tags — "
-                                      "a sidecar file was written next to it instead")
-                            fell_back.append({"path": relative, "error": reason})
-                            action.note(f"{relative} — {reason}")
-
-                        sidecar_blocked = False
-                        if sidecar:
-                            try:
-                                write_photo_sidecar(path, data)
-                            except SidecarRefused as refused:
-                                incomplete.append({"path": relative, "error": f"sidecar file — {refused}"})
-                                action.note(f"{relative} — {refused}")
-                                if not embed:
-                                    raise _AlreadyWritten from refused
-                                # The photo itself is still written, and is recorded as
-                                # embedded only, so a later run tries the sidecar again.
-                                sidecar_blocked = True
-                                fingerprint = self._write_tags_fingerprint(data, "embedded")
-                        if embedded_current:
-                            if not sidecar and retire_sidecar(path, relative):
-                                sidecars_removed += 1
-                        elif embed:
-                            try:
-                                outcome = self._write_embedded_metadata(con, int(asset_id), data)
-                                if not keep and outcome["verified"]:
-                                    spare_copy = outcome["backup"]
-                                if not sidecar and retire_sidecar(path, relative):
-                                    sidecars_removed += 1
-                            except EmbeddingRefused as refused:
-                                if sidecar_blocked:
-                                    incomplete.append({
-                                        "path": relative,
-                                        "error": f"{refused}, and no sidecar file was written either",
-                                    })
-                                    action.failure(relative, f"{refused}; no sidecar file was written either")
-                                    raise _AlreadyWritten from refused
-                                if not sidecar:
-                                    try:
-                                        write_photo_sidecar(path, data)
-                                    except SidecarRefused as no_sidecar:
-                                        incomplete.append({
-                                            "path": relative,
-                                            "error": f"{refused}, and the sidecar file was not written — {no_sidecar}",
-                                        })
-                                        action.failure(relative, f"{refused}; {no_sidecar}")
-                                        raise _AlreadyWritten from no_sidecar
-                                reason = f"{refused} — a sidecar file was written next to it instead"
-                                fell_back.append({"path": relative, "error": reason})
-                                action.note(f"{relative} — {reason}")
-                                fingerprint = self._write_tags_fingerprint(data, "sidecar")
-                                outcome = {"not_written": []}
-                            for item in outcome["not_written"]:
-                                incomplete.append({
-                                    "path": relative,
-                                    "error": f"{item['category']} — {item['reason']}",
-                                })
-                        stat = path.stat()
-                        con.execute(
-                            "UPDATE assets SET tags_written=? WHERE id=?",
-                            (json.dumps({"fingerprint": fingerprint, "size": stat.st_size,
-                                         "mtime_ns": stat.st_mtime_ns, "at": utc_now()}),
-                             int(asset_id)),
-                        )
-                        self._mark_names_published(con, [asset_id])
-                    # Only once the write is recorded: until then the copy is
-                    # what an interrupted write is put back from.
-                    if spare_copy:
-                        metadata_backups.discard(metadata_backup_root(), spare_copy)
-                    if embedded_current:
-                        up_to_date += 1
-                    else:
-                        written += 1
-                except _AlreadyWritten:
-                    pass
+                    self._write_one_photo(int(asset_id), write_mode, settings, keep, outcome)
                 except Exception as exc:
+                    error = str(exc)
+                relative = outcome["path"]
+                if outcome["fell_back"]:
+                    fell_back.append({"path": relative, "error": outcome["fell_back"]})
+                    action.note(f"{relative} — {outcome['fell_back']}")
+                incomplete.extend({"path": relative, "error": item} for item in outcome["incomplete"])
+                for note in outcome["notes"]:
+                    action.note(f"{relative} — {note}")
+                sidecars_removed += outcome["sidecars_removed"]
+                if error:
                     failed.append({"asset_id": asset_id, "path": relative,
-                                   "reason": str(exc), "error": str(exc),
-                                   **explain_failure(str(exc), relative)})
-                    action.failure(relative, str(exc))
+                                   "reason": error, "error": error,
+                                   **explain_failure(error, relative)})
+                    action.failure(relative, error)
+                elif outcome["status"] == "written":
+                    written += 1
+                elif outcome["status"] == "current":
+                    up_to_date += 1
+                elif outcome["status"] == "skipped":
+                    skipped.append({"path": relative, "error": outcome["reason"]})
+                elif outcome["refused"]:
+                    action.failure(relative, outcome["refused"])
+                error = error or (outcome["reason"] if outcome["status"] == "blocked" else "")
+                if error:
+                    self._note_write_failure(int(asset_id), error)
                 action.progress(f"{written:,} of {total:,} photos written")
                 progress = f"Wrote {written:,} of {total:,} photos…"
                 if up_to_date:
@@ -6161,6 +6010,251 @@ class SearchHandler(BaseHTTPRequestHandler):
 
         self._start_write_tags_thread(run, action, "Writing tags stopped part way")
         self.send_json({"ok": True, "state": "running", "total": total}, 202)
+
+    @staticmethod
+    def _new_outcome(path: str) -> dict:
+        return {"status": "", "path": path, "reason": "", "refused": "", "fell_back": "",
+                "incomplete": [], "notes": [], "sidecars_removed": 0}
+
+    def _write_one_photo(self, asset_id: int, write_mode: str, settings: dict, keep: bool,
+                         outcome: dict) -> None:
+        """Write one photo's tags the way Settings (or write_mode) says, and record it.
+
+        "Write outstanding tags" and the automatic writer both come through
+        here. `outcome`, from _new_outcome, is filled in as the write goes, so
+        it says what happened even when this raises. Its "status" ends as
+        "written", "current" (the photo already had these tags), "skipped"
+        (Settings give it nowhere to go) or "blocked" (nothing could be
+        recorded, for the reason in "reason").
+        """
+        with SearchHandler.photo_file_lock:
+            with self.db() as con:
+                spare_copy = self._write_photo_tags(con, asset_id, write_mode, settings, keep, outcome)
+            # Only once the write is recorded: until then the copy is what an
+            # interrupted write is put back from.
+            if spare_copy:
+                metadata_backups.discard(metadata_backup_root(), spare_copy)
+
+    def _write_photo_tags(self, con, asset_id: int, write_mode: str, settings: dict, keep: bool,
+                          outcome: dict) -> Path | None:
+        """The body of _write_one_photo. Returns a safety copy no longer needed."""
+        token = tag_queue.token_for(con, asset_id)
+        asset = self.get_active_asset(con, asset_id)
+        relative = outcome["path"] = asset["relative_path"]
+        plan = self._plan_tag_write(con, asset_id, write_mode, settings)
+        data = plan["data"]
+        path = data["path"]
+        if plan["action"] == "skip":
+            tag_queue.finished(con, asset_id, token)
+            outcome.update(status="skipped", reason=plan["reason"])
+            return None
+        if plan["action"] == "current":
+            self._record_written(con, asset_id, token, data["edit_ids"])
+            outcome["status"] = "current"
+            return None
+        if not path.is_file():
+            raise ValueError(f"{data['asset']['filename']} is no longer on disk")
+        fingerprint = plan["fingerprint"]
+        embedded_current = plan["embedded_current"]
+        embed, sidecar = plan["embed"], plan["sidecar"]
+        if write_mode in ("embedded", "both") and path.suffix.lower() not in PUBLISHABLE_EXTENSIONS:
+            suffix = path.suffix or "this file type"
+            outcome["fell_back"] = (f"{suffix} files cannot carry embedded tags — "
+                                    "a sidecar file was written next to it instead")
+
+        spare_copy = None
+        sidecar_blocked = False
+        if sidecar:
+            try:
+                write_photo_sidecar(path, data)
+            except SidecarRefused as refused:
+                outcome["incomplete"].append(f"sidecar file — {refused}")
+                outcome["notes"].append(str(refused))
+                if not embed:
+                    outcome.update(status="blocked", reason=f"sidecar file — {refused}")
+                    return None
+                # The photo itself is still written, and is recorded as
+                # embedded only, so a later run tries the sidecar again.
+                sidecar_blocked = True
+                fingerprint = self._write_tags_fingerprint(data, "embedded")
+        if embedded_current:
+            if not sidecar and retire_sidecar(path, relative):
+                outcome["sidecars_removed"] += 1
+        elif embed:
+            try:
+                result = self._write_embedded_metadata(con, asset_id, data)
+                if not keep and result["verified"]:
+                    spare_copy = result["backup"]
+                if not sidecar and retire_sidecar(path, relative):
+                    outcome["sidecars_removed"] += 1
+            except EmbeddingRefused as refused:
+                if sidecar_blocked:
+                    reason = f"{refused}, and no sidecar file was written either"
+                    outcome["incomplete"].append(reason)
+                    outcome.update(status="blocked", reason=reason,
+                                   refused=f"{refused}; no sidecar file was written either")
+                    return None
+                if not sidecar:
+                    try:
+                        write_photo_sidecar(path, data)
+                    except SidecarRefused as no_sidecar:
+                        reason = f"{refused}, and the sidecar file was not written — {no_sidecar}"
+                        outcome["incomplete"].append(reason)
+                        outcome.update(status="blocked", reason=reason,
+                                       refused=f"{refused}; {no_sidecar}")
+                        return None
+                outcome["fell_back"] = f"{refused} — a sidecar file was written next to it instead"
+                fingerprint = self._write_tags_fingerprint(data, "sidecar")
+                result = {"not_written": []}
+            outcome["incomplete"].extend(
+                f"{item['category']} — {item['reason']}" for item in result["not_written"])
+        stat = path.stat()
+        con.execute(
+            "UPDATE assets SET tags_written=? WHERE id=?",
+            (json.dumps({"fingerprint": fingerprint, "size": stat.st_size,
+                         "mtime_ns": stat.st_mtime_ns, "at": utc_now()}), asset_id),
+        )
+        self._record_written(con, asset_id, token, data["edit_ids"])
+        outcome["status"] = "current" if embedded_current else "written"
+        return spare_copy
+
+    def _record_written(self, con, asset_id: int, token: str, edit_ids) -> None:
+        """A write has carried out these edits. Unless the photo has changed
+        again since it began, it has nothing left waiting."""
+        tag_queue.edits_done(con, edit_ids)
+        if tag_queue.unchanged(con, asset_id, token):
+            self._mark_names_published(con, [asset_id])
+            tag_queue.finished(con, asset_id, token)
+
+    def _note_write_failure(self, asset_id: int, reason: str) -> None:
+        try:
+            with self.db() as con:
+                tag_queue.note_failure(con, asset_id, reason)
+        except sqlite3.Error as exc:
+            console_log(f"Write outstanding tags: could not record a failure — {exc}")
+
+    # ------------------------------------------------------- automatic writing
+    def _queue_writes(self, con, asset_ids) -> dict[int, str]:
+        """Have these photos written shortly, unless automatic writing is off.
+        Part of the caller's change. Returns tag_queue.add's answer."""
+        if not auto_write_enabled():
+            return {}
+        fresh = tag_queue.add(con, asset_ids)
+        if SearchHandler.tag_writer:
+            SearchHandler.tag_writer.wake()
+        return fresh
+
+    @classmethod
+    def _auto_write_pause(cls) -> str:
+        """Why the automatic writer is waiting, in the words the user knows, or ""."""
+        with cls.write_tags_lock:
+            if cls.write_tags_job.get("state") == "running":
+                return "Write outstanding tags is running"
+        # A folder scan matches moved photos by what their files hold.
+        with cls.library_lock:
+            if cls.library_job.get("state") in ("scanning", "cancelling"):
+                return "the photo folder is being scanned"
+        if getattr(cls, "restart_requested", False):
+            return "LensLedger is restarting"
+        return ""
+
+    @classmethod
+    def auto_write_step(cls, now: float | None = None) -> float | None:
+        """Write the next queued photo that is due. Returns how many seconds to
+        wait before the next call, or None when nothing is waiting."""
+        if not auto_write_enabled() or not cls.library_is_chosen():
+            return None
+        library = cls.current_library
+        root, database = library
+        if not database.is_file() or not root.is_dir():
+            return None
+        if cls._auto_write_pause():
+            return 1.0
+        # A handler with no request behind it, fixed to this library however the
+        # open one changes during the write.
+        worker = cls.__new__(cls)
+        worker.library_root, worker.db_path = library
+        now = time.time() if now is None else now
+        # The catalog is opened under the lock too, so that nothing replacing
+        # it finds this holding it open.
+        with cls.photo_file_lock:
+            if cls._auto_write_pause() or cls.current_library != library:
+                return 1.0
+            with connect(database) as con:
+                due = tag_queue.next_due(con, now) is not None
+                wait = None if due else tag_queue.seconds_until_next(con, now)
+            if due:
+                worker._auto_write_next(now)
+                return 0.05
+        if wait is None:
+            cls._prune_after_auto_writes()
+        return wait
+
+    def _auto_write_next(self, now: float) -> None:
+        with self.db() as con:
+            due = tag_queue.next_due(con, now)
+            if due is None:
+                return
+            asset_id, token = int(due["asset_id"]), due["token"]
+            relative = self.get_active_asset(con, asset_id)["relative_path"]
+            cut_off = con.execute(
+                """SELECT 1 FROM metadata_publications
+                   WHERE asset_id=? AND completed_at IS NULL AND restored_at IS NULL""",
+                (asset_id,),
+            ).fetchone()
+        outcome = self._new_outcome(relative)
+        try:
+            if cut_off:
+                # Writing again would take the safety copy of whatever the
+                # earlier write left behind.
+                raise ValueError("An earlier write to this photo was cut off part way. "
+                                 "Settle it on the Scan your photos page, then try again.")
+            self._write_one_photo(asset_id, "", publish_write_settings(), keep_write_copies(), outcome)
+            reason = outcome["reason"] if outcome["status"] == "blocked" else ""
+        except Exception as exc:
+            reason = str(exc) or type(exc).__name__
+        if reason:
+            with self.db() as con:
+                again = tag_queue.failed(con, asset_id, token, reason, now)
+            console_log(f"Automatic tag writing: {relative} — not written — {reason}"
+                        + (" (will try again)" if again else ""))
+            return
+        SearchHandler.auto_write_unpruned = True
+        for note in [outcome["fell_back"], *outcome["incomplete"]]:
+            if note:
+                console_log(f"Automatic tag writing: {relative} — {note}")
+        if outcome["status"] == "written":
+            console_log(f"Automatic tag writing: wrote {relative}")
+        elif outcome["status"] == "skipped":
+            console_log(f"Automatic tag writing: {relative} — not written — {outcome['reason']}")
+
+    @staticmethod
+    def _prune_after_auto_writes() -> None:
+        if not SearchHandler.auto_write_unpruned:
+            return
+        SearchHandler.auto_write_unpruned = False
+        pruned = prune_metadata_backups()
+        if pruned["removed"]:
+            console_log(
+                f"Photo safety copies: cleared {pruned['removed']:,} past the retention limit, "
+                f"freeing {metadata_backups.human_bytes(pruned['freed_bytes'])}"
+            )
+
+    def write_queue_status(self, params):
+        """What is waiting to be written automatically, and what could not be."""
+        answer = {"auto": auto_write_enabled(), "waiting": 0, "failed": 0, "paused": ""}
+        detail = params.get("detail", [""])[0] == "1"
+        if detail:
+            answer["failures"] = []
+        # Opening a catalog that does not exist yet would create one.
+        if Path(self.db_path).is_file():
+            with self.db() as con:
+                answer.update(tag_queue.counts(con))
+                if detail:
+                    answer["failures"] = tag_queue.failures(con)
+        if answer["auto"] and answer["waiting"]:
+            answer["paused"] = self._auto_write_pause()
+        self.send_json(answer)
 
     def trash_history(self):
         with self.db() as con:
@@ -6309,16 +6403,8 @@ class SearchHandler(BaseHTTPRequestHandler):
         sug_count = result["suggestions"]
         console_log(f"[People] Built {result['profiles']} profile(s), "
                     f"{sug_count} suggestion(s), {auto_count} auto-confirmed")
-        published = []
-        try:
-            with self.db() as con:
-                for entry in result["auto_confirmed"]:
-                    published.append(self._publish_people_metadata(
-                        con, entry["asset_id"], operation="people-auto-confirm",
-                    ))
-        except Exception:
-            self._restore_people_batch(published)
-            raise
+        with self.db() as con:
+            self._queue_writes(con, [entry["asset_id"] for entry in result["auto_confirmed"]])
         self.send_json({
             "ok": True,
             "profiles": result["profiles"],
@@ -6336,7 +6422,7 @@ class SearchHandler(BaseHTTPRequestHandler):
         corrected_name = clean_tag(str(corrected_name))
         if action == "corrected" and not corrected_name:
             raise ValueError("enter the correct person's name")
-        self.get_active_asset(con, asset_id)
+        asset = self.get_active_asset(con, asset_id)
         original = con.execute(
             "SELECT state,confidence,face_id,source,updated_at FROM asset_people WHERE asset_id=? AND person_id=?",
             (asset_id, person_id),
@@ -6344,6 +6430,12 @@ class SearchHandler(BaseHTTPRequestHandler):
         if not original or original["state"] != "suggested":
             raise ValueError("that suggestion has already been reviewed")
         previous = dict(original)
+        # Where the photo file has the name now, so that undoing can leave it so.
+        self._reread_if_changed(con, asset)
+        person_name = con.execute("SELECT name FROM people WHERE id=?", (person_id,)).fetchone()[0]
+        previous["file"] = self._file_carries(con, asset_id, person_name)
+        prior_edit = tag_queue.name_edit(con, asset_id, person_name)
+        previous["prior_edit"] = dict(prior_edit) if prior_edit else None
         corrected_person_id = None
         corrected_previous = None
         face_disposition = None
@@ -6370,6 +6462,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                     (asset_id, corrected_person_id),
                 ).fetchone()
                 corrected_previous = dict(prior) if prior else None
+                previous["corrected_file"] = self._file_carries(con, asset_id, corrected_name)
         new_state = "confirmed" if final_action == "confirmed" else "rejected"
         con.execute(
             "UPDATE asset_people SET state=?,updated_at=? WHERE asset_id=? AND person_id=?",
@@ -6391,6 +6484,10 @@ class SearchHandler(BaseHTTPRequestHandler):
             )
             if original["face_id"] is not None:
                 con.execute("UPDATE face_embeddings SET person_id=? WHERE id=?", (corrected_person_id, original["face_id"]))
+        if new_state == "rejected":
+            previous["edit"] = tag_queue.remove_name(con, asset_id, person_name)
+        sync_person_tags(con, asset_id); rebuild_search_row(con, asset_id)
+        previous["queued"] = self._queue_writes(con, [asset_id]).get(asset_id, "")
         cursor = con.execute(
             """INSERT INTO people_review_actions(
                    asset_id,person_id,action,previous_json,corrected_person_id,
@@ -6401,30 +6498,20 @@ class SearchHandler(BaseHTTPRequestHandler):
              json.dumps(corrected_previous) if corrected_person_id else None,
              face_disposition, utc_now()),
         )
-        sync_person_tags(con, asset_id); rebuild_search_row(con, asset_id)
         return int(cursor.lastrowid)
 
     def people_review_decision(self, body):
-        published = []
-        try:
-            with self.db() as con:
-                person = con.execute("SELECT name FROM people WHERE id=?", (int(body["person_id"]),)).fetchone()
-                if not person:
-                    raise ValueError("person is no longer available")
-                action = body.get("action", "")
-                action_id = self._apply_people_review_decision(
-                    con, body["asset_id"], body["person_id"], action,
-                    body.get("corrected_name", ""),
-                )
-                removed = [person["name"]] if action in {"rejected", "corrected", *self.FACE_DISPOSITION_COLUMNS} else []
-                published.append(self._publish_people_metadata(
-                    con, int(body["asset_id"]), removed, action_id
-                ))
-                asset_row = con.execute("SELECT filename FROM assets WHERE id=?", (int(body["asset_id"]),)).fetchone()
-                log_fname = asset_row["filename"] if asset_row else f"asset #{body['asset_id']}"
-        except Exception:
-            self._restore_people_batch(published)
-            raise
+        with self.db() as con:
+            person = con.execute("SELECT name FROM people WHERE id=?", (int(body["person_id"]),)).fetchone()
+            if not person:
+                raise ValueError("person is no longer available")
+            action = body.get("action", "")
+            action_id = self._apply_people_review_decision(
+                con, body["asset_id"], body["person_id"], action,
+                body.get("corrected_name", ""),
+            )
+            asset_row = con.execute("SELECT filename FROM assets WHERE id=?", (int(body["asset_id"]),)).fetchone()
+            log_fname = asset_row["filename"] if asset_row else f"asset #{body['asset_id']}"
         person_name = str(person["name"])
         corrected = body.get("corrected_name", "").strip()
         if action == "confirmed":
@@ -6436,7 +6523,7 @@ class SearchHandler(BaseHTTPRequestHandler):
         elif action in self.FACE_DISPOSITION_COLUMNS:
             label = "not a person" if action == "not_a_person" else "unknown person"
             console_log(f'[People] Marked {label} in {log_fname}')
-        self.send_json({"ok": True, "action_id": action_id, "published": 1})
+        self.send_json({"ok": True, "action_id": action_id})
 
     def people_review_batch_decision(self, body):
         person_id = int(body["person_id"])
@@ -6446,51 +6533,37 @@ class SearchHandler(BaseHTTPRequestHandler):
         asset_ids = [int(item["asset_id"]) for item in decisions]
         if len(asset_ids) != len(set(asset_ids)):
             raise ValueError("the same photo cannot appear twice")
-        published = []
-        try:
-            with self.db() as con:
-                person = con.execute("SELECT name FROM people WHERE id=?", (person_id,)).fetchone()
-                if not person:
-                    raise ValueError("person is no longer available")
-                action_ids = []
-                removals: dict[int, set[str]] = {}
-                for item in decisions:
-                    action = item.get("action", "")
-                    action_ids.append(self._apply_people_review_decision(
-                        con, item["asset_id"], person_id, action,
-                        item.get("corrected_name", ""),
-                    ))
-                    if action in {"rejected", "corrected", *self.FACE_DISPOSITION_COLUMNS}:
-                        removals.setdefault(int(item["asset_id"]), set()).add(person["name"])
-                actions_by_asset = dict(zip(asset_ids, action_ids))
-                filenames = {int(row["id"]): row["filename"] for row in con.execute(
-                    f"SELECT id, filename FROM assets WHERE id IN ({','.join('?' * len(asset_ids))})",
-                    asset_ids
-                )}
-                person_name = str(person["name"])
-                for item in decisions:
-                    aid = int(item["asset_id"])
-                    result = self._publish_people_metadata(
-                        con, aid, removals.get(aid, set()), actions_by_asset[aid]
-                    )
-                    if result is not None:
-                        published.append(result)
-                    fname = filenames.get(aid, f"asset #{aid}")
-                    action = item.get("action", "")
-                    corrected = item.get("corrected_name", "").strip()
-                    if action == "confirmed":
-                        console_log(f'[People] Confirmed "{person_name}" in {fname}')
-                    elif action == "corrected" and corrected:
-                        console_log(f'[People] Corrected "{person_name}" → "{corrected}" in {fname}')
-                    elif action == "rejected":
-                        console_log(f'[People] Rejected "{person_name}" in {fname}')
-                    elif action in self.FACE_DISPOSITION_COLUMNS:
-                        label = "not a person" if action == "not_a_person" else "unknown person"
-                        console_log(f'[People] Marked {label} in {fname}')
-        except Exception:
-            self._restore_people_batch(published)
-            raise
-        self.send_json({"ok": True, "action_ids": action_ids, "published": len(published)})
+        with self.db() as con:
+            person = con.execute("SELECT name FROM people WHERE id=?", (person_id,)).fetchone()
+            if not person:
+                raise ValueError("person is no longer available")
+            action_ids = [
+                self._apply_people_review_decision(
+                    con, item["asset_id"], person_id, item.get("action", ""),
+                    item.get("corrected_name", ""),
+                )
+                for item in decisions
+            ]
+            filenames = {int(row["id"]): row["filename"] for row in con.execute(
+                f"SELECT id, filename FROM assets WHERE id IN ({','.join('?' * len(asset_ids))})",
+                asset_ids
+            )}
+        person_name = str(person["name"])
+        for item in decisions:
+            aid = int(item["asset_id"])
+            fname = filenames.get(aid, f"asset #{aid}")
+            action = item.get("action", "")
+            corrected = item.get("corrected_name", "").strip()
+            if action == "confirmed":
+                console_log(f'[People] Confirmed "{person_name}" in {fname}')
+            elif action == "corrected" and corrected:
+                console_log(f'[People] Corrected "{person_name}" → "{corrected}" in {fname}')
+            elif action == "rejected":
+                console_log(f'[People] Rejected "{person_name}" in {fname}')
+            elif action in self.FACE_DISPOSITION_COLUMNS:
+                label = "not a person" if action == "not_a_person" else "unknown person"
+                console_log(f'[People] Marked {label} in {fname}')
+        self.send_json({"ok": True, "action_ids": action_ids})
 
     def _undo_people_review_action(self, con, action_id):
         action = con.execute(
@@ -6534,34 +6607,40 @@ class SearchHandler(BaseHTTPRequestHandler):
                 )
         con.execute("UPDATE people_review_actions SET undone_at=? WHERE id=?", (utc_now(), int(action_id)))
         asset_id = int(action["asset_id"])
-        publication = con.execute(
-            """SELECT * FROM metadata_publications
-               WHERE review_action_id=? AND restored_at IS NULL
-               ORDER BY id DESC LIMIT 1""",
-            (int(action_id),),
-        ).fetchone()
-        if publication:
-            backup = Path(publication["backup_path"]).resolve()
-            backup.relative_to(metadata_backup_root().resolve())
-            source = (self.library_root / Path(publication["relative_path"])).resolve()
-            source.relative_to(self.library_root)
-            if not backup.is_file():
-                raise ValueError("The people-metadata safety backup is missing")
-            expected_pixels = _pixel_hash(backup)
-            shutil.copy2(backup, source)
-            if _pixel_hash(source) != expected_pixels:
-                raise ValueError("Pixel verification failed while undoing people metadata")
-            stat = source.stat()
-            con.execute(
-                "UPDATE metadata_publications SET restored_at=? WHERE id=?",
-                (utc_now(), publication["id"]),
-            )
-            con.execute(
-                "UPDATE assets SET size_bytes=?,mtime_ns=?,content_hash=?,metadata_scanned=1,indexed_at=? WHERE id=?",
-                (stat.st_size, stat.st_mtime_ns, content_hash(source), utc_now(), asset_id),
-            )
-            store_embedded_tags(con, asset_id, *extract_embedded_tags(source))
+        asset = con.execute("SELECT * FROM assets WHERE id=?", (asset_id,)).fetchone()
+        if asset and not asset["in_review_bin"]:
+            self._reread_if_changed(con, asset)
+        self._undo_name_in_file(con, asset_id, action["person_id"], previous.get("file"),
+                                previous.get("edit"), previous.get("prior_edit"))
+        if corrected_id:
+            self._undo_name_in_file(con, asset_id, corrected_id, previous.get("corrected_file"))
         sync_person_tags(con, asset_id); rebuild_search_row(con, asset_id)
+        queued = previous.get("queued")
+        if queued and tag_queue.token_for(con, asset_id) == queued:
+            # Nothing was written and nothing else has changed, so the photo is
+            # left alone.
+            tag_queue.finished(con, asset_id)
+        else:
+            self._queue_writes(con, [asset_id])
+
+    def _undo_name_in_file(self, con, asset_id: int, person_id, before, edit_id=None,
+                           prior_edit=None) -> None:
+        """Leave the photo file naming a person as it did before a decision."""
+        person = con.execute("SELECT name FROM people WHERE id=?", (person_id,)).fetchone()
+        if not person:
+            return
+        name = person[0]
+        current = tag_queue.name_edit(con, asset_id, name)
+        if edit_id and current and current["id"] == edit_id:
+            # Nothing has been written since the decision.
+            tag_queue.drop_name_edit(con, asset_id, name)
+            if prior_edit:
+                tag_queue.set_name_edit(con, asset_id, name,
+                                        prior_edit["keyword"], prior_edit["person"])
+        elif before is not None:
+            tag_queue.drop_name_edit(con, asset_id, name)
+            if self._embedded_carries(con, asset_id, name) != before:
+                tag_queue.set_name_edit(con, asset_id, name, before["keyword"], before["person"])
 
     def undo_people_review(self, body):
         with self.db() as con:
@@ -6584,36 +6663,31 @@ class SearchHandler(BaseHTTPRequestHandler):
         asset_id = int(body["id"]); name = clean_tag(str(body.get("name", "")))
         if not name:
             raise ValueError("enter a person's name")
-        published = []
-        try:
-            with self.db() as con:
-                self.get_active_asset(con, asset_id)
-                person_id = self.resolve_or_create_person(con, name)
-                face_row = con.execute(
-                    """SELECT f.id FROM face_embeddings f
-                       WHERE f.asset_id=? AND f.ignored_at IS NULL AND f.person_id IS NULL
-                       ORDER BY (f.box_right-f.box_left)*(f.box_bottom-f.box_top) DESC
-                       LIMIT 1""",
-                    (asset_id,),
-                ).fetchone()
-                face_id = face_row["id"] if face_row else None
-                con.execute(
-                    """INSERT INTO asset_people(asset_id,person_id,state,confidence,face_id,source,updated_at)
-                       VALUES (?,?,'confirmed',NULL,?,'manual',?)
-                       ON CONFLICT(asset_id,person_id) DO UPDATE SET
-                           state='confirmed',
-                           face_id=COALESCE(excluded.face_id, asset_people.face_id),
-                           source='manual',updated_at=excluded.updated_at""",
-                    (asset_id, person_id, face_id, utc_now()),
-                )
-                if face_id is not None:
-                    con.execute("UPDATE face_embeddings SET person_id=? WHERE id=?", (person_id, face_id))
-                sync_person_tags(con, asset_id); rebuild_search_row(con, asset_id)
-                published.append(self._publish_people_metadata(con, asset_id))
-        except Exception:
-            self._restore_people_batch(published)
-            raise
-        self.send_json({"ok": True, "published": 1})
+        with self.db() as con:
+            self.get_active_asset(con, asset_id)
+            person_id = self.resolve_or_create_person(con, name)
+            face_row = con.execute(
+                """SELECT f.id FROM face_embeddings f
+                   WHERE f.asset_id=? AND f.ignored_at IS NULL AND f.person_id IS NULL
+                   ORDER BY (f.box_right-f.box_left)*(f.box_bottom-f.box_top) DESC
+                   LIMIT 1""",
+                (asset_id,),
+            ).fetchone()
+            face_id = face_row["id"] if face_row else None
+            con.execute(
+                """INSERT INTO asset_people(asset_id,person_id,state,confidence,face_id,source,updated_at)
+                   VALUES (?,?,'confirmed',NULL,?,'manual',?)
+                   ON CONFLICT(asset_id,person_id) DO UPDATE SET
+                       state='confirmed',
+                       face_id=COALESCE(excluded.face_id, asset_people.face_id),
+                       source='manual',updated_at=excluded.updated_at""",
+                (asset_id, person_id, face_id, utc_now()),
+            )
+            if face_id is not None:
+                con.execute("UPDATE face_embeddings SET person_id=? WHERE id=?", (person_id, face_id))
+            sync_person_tags(con, asset_id); rebuild_search_row(con, asset_id)
+            self._queue_writes(con, [asset_id])
+        self.send_json({"ok": True})
 
     def unidentified_faces(self, params):
         """Detected faces with no confirmed name yet, one per visual group,
@@ -6677,14 +6751,14 @@ class SearchHandler(BaseHTTPRequestHandler):
                    FROM asset_people ap
                    JOIN assets a ON a.id = ap.asset_id
                    WHERE ap.state = 'confirmed' AND ap.published_at IS NULL AND a.in_review_bin = 0
-                     AND {_PUBLISHABLE_SQL}"""
+                     AND {_PUBLISHABLE_SQL}{_not_queued_sql()}"""
             ).fetchone()[0])
             unpublished_photos = int(con.execute(
                 f"""SELECT COUNT(DISTINCT ap.asset_id)
                    FROM asset_people ap
                    JOIN assets a ON a.id = ap.asset_id
                    WHERE ap.state = 'confirmed' AND ap.published_at IS NULL AND a.in_review_bin = 0
-                     AND {_PUBLISHABLE_SQL}"""
+                     AND {_PUBLISHABLE_SQL}{_not_queued_sql()}"""
             ).fetchone()[0])
 
         selected = []
@@ -6847,22 +6921,23 @@ class SearchHandler(BaseHTTPRequestHandler):
                 (asset_id, person_id, now),
             )
             sync_person_tags(con, asset_id); rebuild_search_row(con, asset_id)
+            self._queue_writes(con, [asset_id])
             fname = con.execute("SELECT filename, relative_path FROM assets WHERE id=?", (asset_id,)).fetchone()
             matches = self._find_similar_unidentified_faces(con, face_id, face["embedding_f32"])
         console_log(f'[People] Named "{name}" in {fname["relative_path"] if fname else f"asset #{asset_id}"}')
         self.send_json({"ok": True, "person_id": person_id, "matches": matches})
 
     def name_face_batch(self, body):
-        """Confirm multiple faces as the same person in one request.  Metadata
-        publishing is deferred -- only database records are written here so the
-        confirm+find-more loop stays fast.  The client calls
-        /api/faces/publish-person once the loop is exhausted."""
+        """Confirm multiple faces as the same person in one request. Only
+        database records are written here, so the confirm+find-more loop stays
+        fast; the photos are queued to be written afterwards."""
         person_id = int(body["person_id"])
         face_ids = body.get("face_ids", [])
         if not isinstance(face_ids, list) or not face_ids:
             raise ValueError("face_ids must be a non-empty list")
         face_ids = [int(fid) for fid in face_ids]
         confirmed = 0
+        changed: list[int] = []
         with self.db() as con:
             person = con.execute("SELECT name FROM people WHERE id=?", (person_id,)).fetchone()
             if not person:
@@ -6897,60 +6972,11 @@ class SearchHandler(BaseHTTPRequestHandler):
                 )
                 sync_person_tags(con, asset_id)
                 rebuild_search_row(con, asset_id)
+                changed.append(asset_id)
                 confirmed += 1
+            self._queue_writes(con, changed)
         console_log(f'[People] Batch confirmed {confirmed} as "{name}"')
         self.send_json({"ok": True, "confirmed": confirmed})
-
-    def publish_person_metadata(self, body):
-        """Publish metadata to JPEG files for all confirmed faces of a person.
-        Called once after the matching chain is exhausted so metadata writes
-        don't slow down the interactive confirm-and-find-more loop.
-
-        Opens and closes the DB connection per photo so other requests (like
-        naming a new person) aren't blocked for the entire publish run."""
-        person_id = int(body["person_id"])
-        with self.db() as con:
-            person = con.execute("SELECT name FROM people WHERE id=?", (person_id,)).fetchone()
-            if not person:
-                raise ValueError("person not found")
-            asset_ids = [int(row["asset_id"]) for row in con.execute(
-                f"""SELECT DISTINCT ap.asset_id FROM asset_people ap
-                   JOIN assets a ON a.id=ap.asset_id
-                   WHERE ap.person_id=? AND ap.state='confirmed' AND a.in_review_bin=0
-                     AND {_PUBLISHABLE_SQL}""",
-                (person_id,),
-            ).fetchall()]
-        name = person["name"]
-        total = len(asset_ids)
-        if not total:
-            console_log(f'[People] No photos to publish for "{name}"')
-            self.send_json({"ok": True, "published": 0})
-            return
-        console_log(f'[People] Publishing "{name}" to {total} photos…')
-        published = 0
-        for i, asset_id in enumerate(asset_ids):
-            try:
-                with self.db() as con:
-                    result = self._publish_people_metadata(con, asset_id)
-                    if result:
-                        published += 1
-                        console_log(f'[People] Wrote: {result["relative_path"]} — {", ".join(result["people"])}')
-                    else:
-                        with self.db() as con:
-                            asset = self.get_active_asset(con, asset_id)
-                        console_log(f'[People] Skipped (not publishable): {asset["relative_path"]}')
-            except Exception as exc:
-                try:
-                    with self.db() as con:
-                        asset = self.get_active_asset(con, asset_id)
-                        path = asset["relative_path"]
-                except Exception:
-                    path = f"(asset id {asset_id})"
-                console_log(f'[People] Failed: {path} — {exc}')
-            done = i + 1
-            if done % 25 == 0 or done == total:
-                console_log(f'[People] Published "{name}" — {done}/{total}')
-        self.send_json({"ok": True, "published": published})
 
     def _find_similar_unidentified_faces(self, con, face_id, embedding_blob, limit=200):
         """Other still-unidentified faces that likely show the same person as
@@ -7060,6 +7086,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                 con.execute("UPDATE face_embeddings SET person_id=? WHERE id=?", (person_id, face_id))
                 sync_person_tags(con, asset_id)
                 rebuild_search_row(con, asset_id)
+                self._queue_writes(con, [asset_id])
                 auto_confirmed += 1
             borderline.sort(key=lambda item: item[0], reverse=True)
             matches = [
@@ -7168,6 +7195,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                     con.execute("UPDATE face_embeddings SET person_id=? WHERE id=?", (person_id, face_id))
                     sync_person_tags(con, asset_id)
                     rebuild_search_row(con, asset_id)
+                    self._queue_writes(con, [asset_id])
                     round_confirmed += 1
                 rounds += 1
                 total_confirmed += round_confirmed
@@ -7590,7 +7618,7 @@ class SearchHandler(BaseHTTPRequestHandler):
             if alias and key not in seen:
                 aliases.append(alias); seen.add(key)
 
-        assets_to_publish: list[int] = []
+        renamed: list[int] = []
         with self.db() as con:
             person = con.execute("SELECT name FROM people WHERE id=?", (person_id,)).fetchone()
             if not person:
@@ -7653,7 +7681,8 @@ class SearchHandler(BaseHTTPRequestHandler):
                 sync_person_tags(con, asset_id)
                 rebuild_search_row(con, asset_id)
                 if name_changed:
-                    assets_to_publish.append(asset_id)
+                    tag_queue.remove_name(con, asset_id, old_name)
+                    renamed.append(asset_id)
             if old_name.casefold() != primary_name.casefold():
                 con.execute(
                     """DELETE FROM tags WHERE name=? COLLATE NOCASE AND NOT EXISTS (
@@ -7661,32 +7690,17 @@ class SearchHandler(BaseHTTPRequestHandler):
                        )""",
                     (old_name,),
                 )
+            self._queue_writes(con, renamed)
         if old_name != primary_name:
-            console_log(f'[People] Renamed "{old_name}" → "{primary_name}", updated {len(affected)} photo(s), publishing {len(assets_to_publish)} in background')
+            console_log(f'[People] Renamed "{old_name}" → "{primary_name}", updated {len(affected)} photo(s)')
         if aliases:
             console_log(f'[People] Aliases for "{primary_name}": {", ".join(aliases)}')
         elif old_name == primary_name:
             console_log(f'[People] Updated aliases for "{primary_name}"')
         self.send_json({
             "ok": True, "name": primary_name, "aliases": aliases,
-            "updated_photos": len(affected), "published": len(assets_to_publish),
+            "updated_photos": len(affected),
         })
-        if assets_to_publish:
-            handler = self
-            def publish_worker():
-                published = []
-                try:
-                    with handler.db() as bg_con:
-                        for aid in assets_to_publish:
-                            published.append(handler._publish_people_metadata(
-                                bg_con, aid, [old_name], operation="people-rename"
-                            ))
-                    published = [p for p in published if p]
-                    console_log(f'[People] Background publish complete for "{primary_name}": {len(published)} file(s) updated')
-                except Exception as exc:
-                    handler._restore_people_batch([p for p in published if p])
-                    console_log(f'[People] Background publish failed for "{primary_name}": {exc}')
-            threading.Thread(target=publish_worker, name="LensLedger-people-rename-publish", daemon=True).start()
 
     @classmethod
     def _assert_catalog_idle_for_people_merge(cls) -> None:
@@ -7751,169 +7765,164 @@ class SearchHandler(BaseHTTPRequestHandler):
         all_ids = [target_id, *source_ids]
         placeholders = ",".join("?" for _ in all_ids)
         source_placeholders = ",".join("?" for _ in source_ids)
-        published = []
         affected_asset_ids: list[int] = []
         target_name = ""
         source_names: list[str] = []
         database_backup = ""
-        try:
-            with self.db() as con:
-                con.execute("BEGIN IMMEDIATE")
-                rows = con.execute(
-                    f"SELECT id,name FROM people WHERE id IN ({placeholders})", all_ids
+        with self.db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            rows = con.execute(
+                f"SELECT id,name FROM people WHERE id IN ({placeholders})", all_ids
+            ).fetchall()
+            people = {int(row["id"]): str(row["name"]) for row in rows}
+            missing = [person_id for person_id in all_ids if person_id not in people]
+            if missing:
+                raise ValueError("one of those people is no longer available")
+            target_name = people[target_id]
+            source_names = [people[person_id] for person_id in source_ids]
+
+            target_aliases = [str(row[0]) for row in con.execute(
+                "SELECT alias FROM person_aliases WHERE person_id=?", (target_id,)
+            )]
+            source_aliases = [str(row[0]) for row in con.execute(
+                f"SELECT alias FROM person_aliases WHERE person_id IN ({source_placeholders})",
+                source_ids,
+            )]
+            retained_names: list[str] = []
+            retained_keys = {target_name.casefold(), *(name.casefold() for name in target_aliases)}
+            for name in [*source_names, *source_aliases]:
+                normalized = clean_tag(name)
+                if normalized and normalized.casefold() not in retained_keys:
+                    retained_names.append(normalized)
+                    retained_keys.add(normalized.casefold())
+            for name in retained_names:
+                name_conflict = con.execute(
+                    f"SELECT id FROM people WHERE name=? COLLATE NOCASE AND id NOT IN ({placeholders})",
+                    (name, *all_ids),
+                ).fetchone()
+                alias_conflict = con.execute(
+                    f"SELECT person_id FROM person_aliases WHERE alias=? COLLATE NOCASE "
+                    f"AND person_id NOT IN ({placeholders})",
+                    (name, *all_ids),
+                ).fetchone()
+                if name_conflict or alias_conflict:
+                    raise ValueError(f"“{name}” already belongs to another person")
+
+            database_backup = str(create_verified_database_backup(self.db_path))
+
+            association_rows = con.execute(
+                f"""SELECT asset_id,person_id,state,confidence,face_id,source,updated_at
+                       FROM asset_people WHERE person_id IN ({placeholders})""",
+                all_ids,
+            ).fetchall()
+            by_asset: dict[int, list[sqlite3.Row]] = {}
+            for row in association_rows:
+                by_asset.setdefault(int(row["asset_id"]), []).append(row)
+            state_rank = {"rejected": 1, "suggested": 2, "confirmed": 3}
+
+            merged_associations = []
+            for asset_id, candidates in by_asset.items():
+                winner = max(
+                    candidates,
+                    key=lambda row: (
+                        state_rank[str(row["state"])],
+                        row["face_id"] is not None,
+                        float(row["confidence"]) if row["confidence"] is not None else -1.0,
+                        str(row["updated_at"]),
+                        int(row["person_id"]) == target_id,
+                    ),
+                )
+                merged_associations.append((
+                    asset_id,
+                    str(winner["state"]),
+                    winner["confidence"],
+                    winner["face_id"],
+                    str(winner["source"]) if int(winner["person_id"]) == target_id else "person-merge",
+                    utc_now(),
+                ))
+            affected_asset_ids = sorted(by_asset)
+            con.execute(
+                f"DELETE FROM asset_people WHERE person_id IN ({placeholders})", all_ids
+            )
+            con.executemany(
+                """INSERT INTO asset_people(asset_id,person_id,state,confidence,face_id,source,updated_at)
+                   VALUES (?,?,?,?,?,?,?)""",
+                [(asset_id, target_id, state, confidence, face_id, source, updated_at)
+                 for asset_id, state, confidence, face_id, source, updated_at in merged_associations],
+            )
+
+            timestamp = utc_now()
+            con.execute(
+                f"""UPDATE people_review_actions SET undone_at=COALESCE(undone_at, ?)
+                       WHERE person_id IN ({source_placeholders})
+                          OR corrected_person_id IN ({source_placeholders})""",
+                (timestamp, *source_ids, *source_ids),
+            )
+            con.execute(
+                f"UPDATE people_review_actions SET person_id=? WHERE person_id IN ({source_placeholders})",
+                (target_id, *source_ids),
+            )
+            con.execute(
+                f"UPDATE people_review_actions SET corrected_person_id=? "
+                f"WHERE corrected_person_id IN ({source_placeholders})",
+                (target_id, *source_ids),
+            )
+            con.execute(
+                f"DELETE FROM person_review_deferrals WHERE person_id IN ({source_placeholders})",
+                source_ids,
+            )
+            con.execute(
+                f"DELETE FROM person_face_profiles WHERE person_id IN ({placeholders})", all_ids
+            )
+            con.execute(
+                f"DELETE FROM person_aliases WHERE person_id IN ({source_placeholders})", source_ids
+            )
+            con.executemany(
+                "INSERT INTO person_aliases(person_id,alias) VALUES (?,?)",
+                [(target_id, name) for name in retained_names],
+            )
+            con.execute(
+                f"UPDATE face_embeddings SET person_id=? WHERE person_id IN ({source_placeholders})",
+                (target_id, *source_ids),
+            )
+            con.execute(f"DELETE FROM people WHERE id IN ({source_placeholders})", source_ids)
+
+            for asset_id in affected_asset_ids:
+                sync_person_tags(con, asset_id)
+                rebuild_search_row(con, asset_id)
+            for name in source_names:
+                con.execute(
+                    """DELETE FROM tags WHERE name=? COLLATE NOCASE AND NOT EXISTS (
+                           SELECT 1 FROM asset_tags WHERE tag_id=tags.id
+                       )""",
+                    (name,),
+                )
+            if affected_asset_ids:
+                active_confirmed = con.execute(
+                    f"""SELECT ap.asset_id FROM asset_people ap JOIN assets a ON a.id=ap.asset_id
+                           WHERE ap.person_id=? AND ap.state='confirmed' AND a.in_review_bin=0
+                             AND {_PUBLISHABLE_SQL}
+                             AND ap.asset_id IN ({','.join('?' for _ in affected_asset_ids)})""",
+                    (target_id, *affected_asset_ids),
                 ).fetchall()
-                people = {int(row["id"]): str(row["name"]) for row in rows}
-                missing = [person_id for person_id in all_ids if person_id not in people]
-                if missing:
-                    raise ValueError("one of those people is no longer available")
-                target_name = people[target_id]
-                source_names = [people[person_id] for person_id in source_ids]
-
-                target_aliases = [str(row[0]) for row in con.execute(
-                    "SELECT alias FROM person_aliases WHERE person_id=?", (target_id,)
-                )]
-                source_aliases = [str(row[0]) for row in con.execute(
-                    f"SELECT alias FROM person_aliases WHERE person_id IN ({source_placeholders})",
-                    source_ids,
-                )]
-                retained_names: list[str] = []
-                retained_keys = {target_name.casefold(), *(name.casefold() for name in target_aliases)}
-                for name in [*source_names, *source_aliases]:
-                    normalized = clean_tag(name)
-                    if normalized and normalized.casefold() not in retained_keys:
-                        retained_names.append(normalized)
-                        retained_keys.add(normalized.casefold())
-                for name in retained_names:
-                    name_conflict = con.execute(
-                        f"SELECT id FROM people WHERE name=? COLLATE NOCASE AND id NOT IN ({placeholders})",
-                        (name, *all_ids),
-                    ).fetchone()
-                    alias_conflict = con.execute(
-                        f"SELECT person_id FROM person_aliases WHERE alias=? COLLATE NOCASE "
-                        f"AND person_id NOT IN ({placeholders})",
-                        (name, *all_ids),
-                    ).fetchone()
-                    if name_conflict or alias_conflict:
-                        raise ValueError(f"“{name}” already belongs to another person")
-
-                database_backup = str(create_verified_database_backup(self.db_path))
-
-                association_rows = con.execute(
-                    f"""SELECT asset_id,person_id,state,confidence,face_id,source,updated_at
-                           FROM asset_people WHERE person_id IN ({placeholders})""",
-                    all_ids,
-                ).fetchall()
-                by_asset: dict[int, list[sqlite3.Row]] = {}
-                for row in association_rows:
-                    by_asset.setdefault(int(row["asset_id"]), []).append(row)
-                state_rank = {"rejected": 1, "suggested": 2, "confirmed": 3}
-
-                merged_associations = []
-                for asset_id, candidates in by_asset.items():
-                    winner = max(
-                        candidates,
-                        key=lambda row: (
-                            state_rank[str(row["state"])],
-                            row["face_id"] is not None,
-                            float(row["confidence"]) if row["confidence"] is not None else -1.0,
-                            str(row["updated_at"]),
-                            int(row["person_id"]) == target_id,
-                        ),
-                    )
-                    merged_associations.append((
-                        asset_id,
-                        str(winner["state"]),
-                        winner["confidence"],
-                        winner["face_id"],
-                        str(winner["source"]) if int(winner["person_id"]) == target_id else "person-merge",
-                        utc_now(),
-                    ))
-                affected_asset_ids = sorted(by_asset)
-                con.execute(
-                    f"DELETE FROM asset_people WHERE person_id IN ({placeholders})", all_ids
-                )
-                con.executemany(
-                    """INSERT INTO asset_people(asset_id,person_id,state,confidence,face_id,source,updated_at)
-                       VALUES (?,?,?,?,?,?,?)""",
-                    [(asset_id, target_id, state, confidence, face_id, source, updated_at)
-                     for asset_id, state, confidence, face_id, source, updated_at in merged_associations],
-                )
-
-                timestamp = utc_now()
-                con.execute(
-                    f"""UPDATE people_review_actions SET undone_at=COALESCE(undone_at, ?)
-                           WHERE person_id IN ({source_placeholders})
-                              OR corrected_person_id IN ({source_placeholders})""",
-                    (timestamp, *source_ids, *source_ids),
-                )
-                con.execute(
-                    f"UPDATE people_review_actions SET person_id=? WHERE person_id IN ({source_placeholders})",
-                    (target_id, *source_ids),
-                )
-                con.execute(
-                    f"UPDATE people_review_actions SET corrected_person_id=? "
-                    f"WHERE corrected_person_id IN ({source_placeholders})",
-                    (target_id, *source_ids),
-                )
-                con.execute(
-                    f"DELETE FROM person_review_deferrals WHERE person_id IN ({source_placeholders})",
-                    source_ids,
-                )
-                con.execute(
-                    f"DELETE FROM person_face_profiles WHERE person_id IN ({placeholders})", all_ids
-                )
-                con.execute(
-                    f"DELETE FROM person_aliases WHERE person_id IN ({source_placeholders})", source_ids
-                )
-                con.executemany(
-                    "INSERT INTO person_aliases(person_id,alias) VALUES (?,?)",
-                    [(target_id, name) for name in retained_names],
-                )
-                con.execute(
-                    f"UPDATE face_embeddings SET person_id=? WHERE person_id IN ({source_placeholders})",
-                    (target_id, *source_ids),
-                )
-                con.execute(f"DELETE FROM people WHERE id IN ({source_placeholders})", source_ids)
-
-                for asset_id in affected_asset_ids:
-                    sync_person_tags(con, asset_id)
-                    rebuild_search_row(con, asset_id)
-                for name in source_names:
-                    con.execute(
-                        """DELETE FROM tags WHERE name=? COLLATE NOCASE AND NOT EXISTS (
-                               SELECT 1 FROM asset_tags WHERE tag_id=tags.id
-                           )""",
-                        (name,),
-                    )
-                if affected_asset_ids:
-                    active_confirmed = con.execute(
-                        f"""SELECT ap.asset_id FROM asset_people ap JOIN assets a ON a.id=ap.asset_id
-                               WHERE ap.person_id=? AND ap.state='confirmed' AND a.in_review_bin=0
-                                 AND {_PUBLISHABLE_SQL}
-                                 AND ap.asset_id IN ({','.join('?' for _ in affected_asset_ids)})""",
-                        (target_id, *affected_asset_ids),
-                    ).fetchall()
-                    for row in active_confirmed:
-                        rewritten = self._publish_people_metadata(
-                            con, int(row["asset_id"]), source_names, operation="people-merge"
-                        )
-                        if rewritten:
-                            published.append(rewritten)
-        except Exception:
-            self._restore_people_batch(published)
-            raise
+                for row in active_confirmed:
+                    for name in source_names:
+                        tag_queue.remove_name(con, int(row["asset_id"]), name)
+                self._queue_writes(con, [row["asset_id"] for row in active_confirmed])
 
         learning_error = ""
         suggestions = None
         try:
-            suggestions = int(learn_faces(self.db_path, apply=True)["suggestions"])
+            learned = learn_faces(self.db_path, apply=True)
+            suggestions = int(learned["suggestions"])
+            with self.db() as con:
+                self._queue_writes(con, [entry["asset_id"] for entry in learned.get("auto_confirmed", [])])
         except Exception as exc:  # A merge remains valid even if face rebuilding is unavailable.
             learning_error = str(exc)
         # A merge folds one person's confirmed photos into another and cannot be
         # undone from the screen, so it is recorded in full.
         summary = (f"{len(source_names)} merged into \"{target_name}\", "
-                   f"{len(affected_asset_ids):,} photos updated, "
-                   f"{len(published):,} photos rewritten")
+                   f"{len(affected_asset_ids):,} photos updated")
         if learning_error:
             summary += f"; face learning did not run — {learning_error}"
         console_log(f"Merge two people: {summary}")
@@ -7923,7 +7932,6 @@ class SearchHandler(BaseHTTPRequestHandler):
             "merged_names": source_names,
             "aliases": retained_names,
             "updated_photos": len(affected_asset_ids),
-            "published": len(published),
             "database_backup": database_backup,
             "suggestions": suggestions,
             "learning_error": learning_error,
@@ -7934,27 +7942,25 @@ class SearchHandler(BaseHTTPRequestHandler):
         state = str(body.get("state", ""))
         if state not in {"confirmed", "rejected"}:
             raise ValueError("invalid person state")
-        published = []
-        try:
-            with self.db() as con:
-                self.get_active_asset(con, asset_id)
-                row = con.execute("SELECT id FROM people WHERE name=? COLLATE NOCASE", (name,)).fetchone()
-                if not row:
-                    raise ValueError("person is no longer available")
-                changed = con.execute(
-                    "UPDATE asset_people SET state=?,updated_at=? WHERE asset_id=? AND person_id=?",
-                    (state, utc_now(), asset_id, int(row[0])),
-                ).rowcount
-                if not changed:
-                    raise ValueError("person is no longer associated with this photo")
-                sync_person_tags(con, asset_id); rebuild_search_row(con, asset_id)
-                published.append(self._publish_people_metadata(
-                    con, asset_id, [name] if state == "rejected" else []
-                ))
-        except Exception:
-            self._restore_people_batch(published)
-            raise
-        self.send_json({"ok": True, "published": 1})
+        with self.db() as con:
+            asset = self.get_active_asset(con, asset_id)
+            row = con.execute("SELECT id,name FROM people WHERE name=? COLLATE NOCASE", (name,)).fetchone()
+            if not row:
+                raise ValueError("person is no longer available")
+            changed = con.execute(
+                "UPDATE asset_people SET state=?,updated_at=? WHERE asset_id=? AND person_id=?",
+                (state, utc_now(), asset_id, int(row["id"])),
+            ).rowcount
+            if not changed:
+                raise ValueError("person is no longer associated with this photo")
+            if state == "rejected":
+                self._reread_if_changed(con, asset)
+                tag_queue.remove_name(con, asset_id, row["name"])
+            else:
+                tag_queue.drop_name_edit(con, asset_id, row["name"])
+            sync_person_tags(con, asset_id); rebuild_search_row(con, asset_id)
+            self._queue_writes(con, [asset_id])
+        self.send_json({"ok": True})
 
     def version_info(self):
         install_root = Path(__file__).parent.parent.resolve()
@@ -8911,8 +8917,6 @@ class SearchHandler(BaseHTTPRequestHandler):
             tags_running = type(self).write_tags_job.get("state") == "running"
         if tags_running:
             raise ValueError("Tags are being written to the photos in this library. Wait for that to finish, or stop it, before opening another library")
-        if type(self).publish_lock.locked():
-            raise ValueError("Names are being published to the photos in this library. Wait for that to finish before opening another library")
         root = Path(value).resolve()
         if not root.is_dir():
             raise ValueError("that photo library folder does not exist")
@@ -8955,12 +8959,17 @@ class SearchHandler(BaseHTTPRequestHandler):
         asset_id = int(body["id"]); subject = clean_tag(str(body.get("subject", "")))
         with self.db() as con:
             asset = self.get_active_asset(con, asset_id)
+            before = con.execute(
+                "SELECT subject FROM asset_annotations WHERE relative_path=?", (asset["relative_path"],)
+            ).fetchone()
             con.execute("""INSERT INTO asset_annotations(relative_path,subject,tags) VALUES (?,?,'')
                 ON CONFLICT(relative_path) DO UPDATE SET subject=excluded.subject""", (asset["relative_path"], subject))
             set_source_tags(con, asset_id, "subject", [subject] if subject else [])
             if subject:
                 con.execute("DELETE FROM asset_tag_exclusions WHERE relative_path=? AND tag=? COLLATE NOCASE", (asset["relative_path"], subject))
             rebuild_search_row(con, asset_id)
+            if subject != (before["subject"] if before else ""):
+                self._queue_writes(con, [asset_id])
         self.send_json({"ok": True})
 
     def add_tag(self, body):
@@ -8975,14 +8984,17 @@ class SearchHandler(BaseHTTPRequestHandler):
             row = con.execute("SELECT subject,tags FROM asset_annotations WHERE relative_path=?", (asset["relative_path"],)).fetchone()
             names = split_tags(row["tags"] if row else "")
             known = {name.casefold() for name in names}
+            changed = 0
             for tag in incoming:
                 if tag.casefold() not in known:
-                    names.append(tag); known.add(tag.casefold())
+                    names.append(tag); known.add(tag.casefold()); changed += 1
             con.execute("""INSERT INTO asset_annotations(relative_path,subject,tags) VALUES (?,?,?)
                 ON CONFLICT(relative_path) DO UPDATE SET tags=excluded.tags""", (asset["relative_path"], row["subject"] if row else "", ";".join(names)))
             for tag in incoming:
-                con.execute("DELETE FROM asset_tag_exclusions WHERE relative_path=? AND tag=? COLLATE NOCASE", (asset["relative_path"], tag))
+                changed += con.execute("DELETE FROM asset_tag_exclusions WHERE relative_path=? AND tag=? COLLATE NOCASE", (asset["relative_path"], tag)).rowcount
             set_source_tags(con, asset_id, "asset_rule", names); rebuild_search_row(con, asset_id)
+            if changed:
+                self._queue_writes(con, [asset_id])
         self.send_json({"ok": True, "added": len(incoming)})
 
     def set_rating(self, body):
@@ -8994,9 +9006,17 @@ class SearchHandler(BaseHTTPRequestHandler):
         rating = int(body.get("rating", -1))
         if rating not in range(0, 6):
             raise ValueError("a rating is 0 to 5 stars")
+        changed: list[int] = []
         with self.db() as con:
             for asset_id in ids:
                 asset = self.get_active_asset(con, int(asset_id))
+                before = asset_rating(con, asset["relative_path"])
+                if before != rating:
+                    changed.append(int(asset_id))
+                    if rating:
+                        tag_queue.keep_rating(con, int(asset_id))
+                    else:
+                        tag_queue.clear_rating(con, int(asset_id))
                 if rating:
                     con.execute(
                         """INSERT INTO asset_ratings(relative_path,rating,updated_at) VALUES (?,?,?)
@@ -9005,6 +9025,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                     )
                 else:
                     con.execute("DELETE FROM asset_ratings WHERE relative_path=?", (asset["relative_path"],))
+            self._queue_writes(con, changed)
         self.send_json({"ok": True, "rating": rating, "photos_rated": len(ids)})
 
     def add_tag_batch(self, body):
@@ -9020,6 +9041,7 @@ class SearchHandler(BaseHTTPRequestHandler):
         if not incoming:
             raise ValueError("enter at least one tag")
         total = 0
+        changed: list[int] = []
         with self.db() as con:
             for asset_id in ids:
                 asset_id = int(asset_id)
@@ -9037,7 +9059,9 @@ class SearchHandler(BaseHTTPRequestHandler):
                     for tag in incoming:
                         con.execute("DELETE FROM asset_tag_exclusions WHERE relative_path=? AND tag=? COLLATE NOCASE", (asset["relative_path"], tag))
                     set_source_tags(con, asset_id, "asset_rule", names); rebuild_search_row(con, asset_id)
+                    changed.append(asset_id)
                     total += 1
+            self._queue_writes(con, changed)
         console_log(f"Add tags in bulk: {len(incoming):,} tags applied to {total:,} photos")
         self.send_json({"ok": True, "photos_tagged": total, "tags_applied": len(incoming)})
 
@@ -9074,6 +9098,8 @@ class SearchHandler(BaseHTTPRequestHandler):
             for row in folder_assets:
                 set_source_tags(con, int(row["id"]), "folder_rule", folder_names)
                 rebuild_search_row(con, int(row["id"]))
+            if added:
+                self._queue_writes(con, [row["id"] for row in folder_assets])
         self.send_json({"ok": True, "added": added, "assets": len(folder_assets)})
 
     def remove_tag(self, body):
@@ -9081,16 +9107,37 @@ class SearchHandler(BaseHTTPRequestHandler):
         if not tag: raise ValueError("tag cannot be empty")
         with self.db() as con:
             asset = self.get_active_asset(con, asset_id)
-            con.execute("INSERT OR IGNORE INTO asset_tag_exclusions(relative_path,tag) VALUES (?,?)", (asset["relative_path"], tag))
+            self._reread_if_changed(con, asset)
+            carried = self._file_carries(con, asset_id, tag)
+            hidden = con.execute(
+                """INSERT OR IGNORE INTO asset_tag_exclusions(relative_path,tag,in_keywords,in_people)
+                   VALUES (?,?,?,?)""",
+                (asset["relative_path"], tag, int(carried["keyword"]), int(carried["person"])),
+            ).rowcount
             rebuild_search_row(con, asset_id)
+            if hidden:
+                self._queue_writes(con, [asset_id])
         self.send_json({"ok": True})
 
     def restore_tag(self, body):
         asset_id = int(body["id"]); tag = clean_tag(str(body.get("tag", "")))
         with self.db() as con:
             asset = self.get_active_asset(con, asset_id)
-            con.execute("DELETE FROM asset_tag_exclusions WHERE relative_path=? AND tag=? COLLATE NOCASE", (asset["relative_path"], tag))
-            rebuild_search_row(con, asset_id)
+            hidden = con.execute(
+                """SELECT in_keywords,in_people FROM asset_tag_exclusions
+                   WHERE relative_path=? AND tag=? COLLATE NOCASE""", (asset["relative_path"], tag),
+            ).fetchone()
+            if hidden:
+                self._reread_if_changed(con, asset)
+                con.execute("DELETE FROM asset_tag_exclusions WHERE relative_path=? AND tag=? COLLATE NOCASE", (asset["relative_path"], tag))
+                # A write since it was hidden has taken it out of the file.
+                now = self._embedded_carries(con, asset_id, tag)
+                keyword = now["keyword"] or bool(hidden["in_keywords"])
+                person = now["person"] or bool(hidden["in_people"])
+                if (keyword, person) != (now["keyword"], now["person"]):
+                    tag_queue.set_name_edit(con, asset_id, tag, keyword, person)
+                rebuild_search_row(con, asset_id)
+                self._queue_writes(con, [asset_id])
         self.send_json({"ok": True})
 
     def move_to_review_bin(self, body):
@@ -9196,6 +9243,8 @@ class SearchHandler(BaseHTTPRequestHandler):
                         break
                     extra_ids = [extra["id"] for extra in entry["extras"]]
                     merged = merge_into_keeper(con, entry["keeper"]["id"], extra_ids)
+                    if any(merged.values()):
+                        self._queue_writes(con, [entry["keeper"]["id"]])
                     moved_here = 0
                     for extra in entry["extras"]:
                         asset = self.get_active_asset(con, extra["id"])
@@ -9659,6 +9708,9 @@ def main():
         pipeline.start()
     # Folder names saved during an earlier run are applied once nothing is busy.
     SearchHandler.waiting_renames.start()
+    # Changes still waiting from an earlier run are written once it is under way.
+    SearchHandler.tag_writer = tag_queue.TagWriter(SearchHandler.auto_write_step)
+    SearchHandler.tag_writer.start()
     print("\n" + "=" * 62, flush=True)
     if args.restarted:
         print(f"  {APP_NAME} v{APP_VERSION} — new version loaded.\n  {APP_TAGLINE}\n", flush=True)
@@ -9681,6 +9733,8 @@ def main():
     try: server.serve_forever()
     except KeyboardInterrupt: console_log(f"{APP_NAME} is stopping...")
     finally:
+        # First, and waited for: a photo being written is finished, not cut off.
+        SearchHandler.tag_writer.stop()
         watcher.stop()
         pipeline.stop()
         SearchHandler.waiting_renames.stop()

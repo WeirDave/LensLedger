@@ -32,12 +32,12 @@ _HINTS = {
     "temp_file_in_the_way": (
         "A leftover temporary file (its name ends in _exiftool_tmp) from an interrupted write is "
         "next to this photo, and ExifTool will not overwrite it. Check the photo itself is still "
-        "there, delete the temporary file, then publish again."
+        "there, delete the temporary file, then click Write outstanding tags."
     ),
     "file_in_use": (
         "Windows would not let LensLedger replace this file. Something may have it open: file "
         "sync, a preview pane or antivirus. Close it or pause sync, check the file is not "
-        "read-only, then publish again."
+        "read-only, then click Write outstanding tags."
     ),
     "pixel_check": (
         "LensLedger wrote the tags, found the picture data had changed, and put the original "

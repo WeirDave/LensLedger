@@ -106,6 +106,13 @@ class ServerWorkflowTests(unittest.TestCase):
         self.assertNotIn("needs-tags", page.split("</header>")[0])
         self.assertEqual(self.json_response(self.get("/api/library/items?scope=untagged"))["items"], [])
 
+    def queued_photos(self):
+        con = sqlite3.connect(self.database)
+        try:
+            return [row[0] for row in con.execute("SELECT asset_id FROM tag_write_queue ORDER BY asset_id")]
+        finally:
+            con.close()
+
     def get(self, path: str):
         return urllib.request.urlopen(self.base_url + path, timeout=10)
 
@@ -1560,7 +1567,7 @@ class ServerWorkflowTests(unittest.TestCase):
             {"person_id": person_id, "decisions": [{"asset_id": self.asset_id, "action": "unknown_person"}]},
         ))
         self.assertTrue(result["ok"])
-        self.assertEqual(result["published"], 1)
+        self.assertEqual(self.queued_photos(), [self.asset_id])
 
         con = sqlite3.connect(self.database)
         state, = con.execute(
@@ -2089,9 +2096,7 @@ class ServerWorkflowTests(unittest.TestCase):
     def test_a_person_removed_from_a_photo_stays_removed_after_a_scan(self):
         found, _refused = self._people_for_relink()
         self._restore_from_photo_names()
-        with patch.object(self.photo_search.SearchHandler, "_publish_people_metadata",
-                          return_value={"path": self.photo, "backup": self.photo, "filename": self.photo.name}):
-            self.json_response(self.post("/api/person/state", {"id": self.asset_id, "name": "Casey Example", "state": "rejected"}))
+        self.json_response(self.post("/api/person/state", {"id": self.asset_id, "name": "Casey Example", "state": "rejected"}))
         self._finish_a_scan()
         con = sqlite3.connect(self.database)
         self.assertEqual(con.execute(
@@ -2172,9 +2177,6 @@ class ServerWorkflowTests(unittest.TestCase):
         con.close()
 
         with patch.object(
-            self.photo_search.SearchHandler, "_publish_people_metadata",
-            return_value={"path": self.photo, "backup": self.photo, "filename": self.photo.name},
-        ), patch.object(
             self.photo_search, "learn_faces", return_value={"suggestions": 0},
         ):
             result = self.json_response(self.post(
@@ -2185,7 +2187,7 @@ class ServerWorkflowTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["person"], "James Robert Thornton III")
         self.assertEqual(result["merged_names"], ["J. Robert Thornton III"])
-        self.assertEqual(result["published"], 1)
+        self.assertEqual(self.queued_photos(), [self.asset_id])
         self.assertTrue(Path(result["database_backup"]).is_file())
         con = sqlite3.connect(self.database)
         try:
@@ -2206,7 +2208,7 @@ class ServerWorkflowTests(unittest.TestCase):
         finally:
             con.close()
 
-    def merge_two_people_on_the_sample_photo(self, extension=".jpg", rewrite_result="default"):
+    def merge_two_people_on_the_sample_photo(self, extension=".jpg"):
         from photo_index import utc_now
 
         con = sqlite3.connect(self.database)
@@ -2225,19 +2227,15 @@ class ServerWorkflowTests(unittest.TestCase):
         con.execute("UPDATE assets SET extension=? WHERE id=?", (extension, self.asset_id))
         con.commit()
         con.close()
-        with patch.object(
-            self.photo_search.SearchHandler, "_publish_people_metadata",
-            return_value=({"path": self.photo, "backup": self.photo, "filename": self.photo.name}
-                          if rewrite_result == "default" else rewrite_result),
-        ) as publish, patch.object(self.photo_search, "learn_faces", return_value={"suggestions": 0}):
-            self.last_merge = self.json_response(self.post(
+        with patch.object(self.photo_search, "learn_faces", return_value={"suggestions": 0}):
+            self.json_response(self.post(
                 "/api/person/merge",
                 {"target_person_id": target_id, "source_person_ids": [source_id]},
             ))
-        return target_id, face_id, publish
+        return target_id, face_id
 
     def test_merged_faces_stay_assigned_to_the_person_that_was_kept(self):
-        target_id, face_id, _ = self.merge_two_people_on_the_sample_photo()
+        target_id, face_id = self.merge_two_people_on_the_sample_photo()
 
         con = sqlite3.connect(self.database)
         try:
@@ -2247,9 +2245,9 @@ class ServerWorkflowTests(unittest.TestCase):
         self.assertEqual(owner, target_id, "a confirmed face must not fall back to unidentified after a merge")
 
     def test_merge_rewrites_every_publishable_file_type_not_only_jpeg(self):
-        _, _, publish = self.merge_two_people_on_the_sample_photo(extension=".png")
+        self.merge_two_people_on_the_sample_photo(extension=".png")
 
-        self.assertEqual(publish.call_count, 1)
+        self.assertEqual(self.queued_photos(), [self.asset_id])
 
     def test_a_malformed_query_value_gets_an_answer_instead_of_a_dropped_connection(self):
         for path in ("/people-review?person=%C2%B2", "/?person=%C2%B2", "/?photo=%C2%B2",
@@ -2394,106 +2392,6 @@ class ServerWorkflowTests(unittest.TestCase):
         finally:
             con.close()
 
-    def test_publish_all_writes_a_sidecar_and_leaves_the_photo_alone_in_sidecar_only_mode(self):
-        self.confirm_a_person_on_the_sample_photo()
-        self.save_publish_settings(embed=False, sidecar_types={"jpeg": True})
-        before = self.photo.read_bytes()
-        result = self.json_response(self.post("/api/publish/run", {}))
-        self.assertEqual((result["published"], result["total"], result.get("failed")), (1, 1, []))
-        self.assertEqual(self.photo.read_bytes(), before, "sidecar-only mode must not rewrite the photo")
-        sidecar = self.photo.with_suffix(".xmp")
-        self.assertTrue(sidecar.is_file())
-        self.assertIn("Orla Brightwater", sidecar.read_text(encoding="utf-8"))
-        self.assertIsNotNone(self.published_at())
-
-    def test_publish_all_writes_both_when_settings_ask_for_both(self):
-        self.confirm_a_person_on_the_sample_photo()
-        self.save_publish_settings(embed=True, sidecar_types={"jpeg": True})
-        before = self.photo.read_bytes()
-        result = self.json_response(self.post("/api/publish/run", {}))
-        self.assertEqual((result["published"], result.get("failed")), (1, []))
-        self.assertNotEqual(self.photo.read_bytes(), before, "embedding should still rewrite the photo")
-        self.assertIn("Orla Brightwater", self.photo.with_suffix(".xmp").read_text(encoding="utf-8"))
-
-    def test_publish_all_reports_a_file_type_set_to_neither(self):
-        self.confirm_a_person_on_the_sample_photo()
-        self.save_publish_settings(embed=False, sidecar_types={"jpeg": False})
-        before = self.photo.read_bytes()
-        result = self.json_response(self.post("/api/publish/run", {}))
-        self.assertEqual(result["published"], 0)
-        self.assertIn("neither", result["failed"][0]["reason"])
-        self.assertEqual(self.photo.read_bytes(), before)
-        self.assertFalse(self.photo.with_suffix(".xmp").exists())
-        self.assertIsNone(self.published_at())
-
-    def test_publish_all_does_not_replace_another_programs_sidecar(self):
-        self.confirm_a_person_on_the_sample_photo()
-        self.save_publish_settings(embed=False, sidecar_types={"jpeg": True})
-        foreign = self.photo.with_suffix(".xmp")
-        foreign.write_text("<x:xmpmeta xmlns:x='adobe:ns:meta/'>another program</x:xmpmeta>", encoding="utf-8")
-        result = self.json_response(self.post("/api/publish/run", {}))
-        self.assertEqual(result["published"], 0)
-        self.assertIn("sidecar", result["failed"][0]["reason"])
-        self.assertIn("another program", foreign.read_text(encoding="utf-8"))
-        self.assertIsNone(self.published_at())
-
-    def test_a_second_publish_is_refused_while_the_first_is_running(self):
-        self.confirm_a_person_on_the_sample_photo()
-        handler = self.photo_search.SearchHandler
-        entered, release = threading.Event(), threading.Event()
-        calls = []
-
-        def slow_publish(handler_self, con, asset_id, *args, **kwargs):
-            calls.append(asset_id)
-            entered.set()
-            release.wait(10)
-            return {"relative_path": self.photo.name, "people": ["Orla Brightwater"]}
-
-        first = {}
-        with patch.object(handler, "_publish_people_metadata", slow_publish):
-            worker = threading.Thread(
-                target=lambda: first.update(self.json_response(self.post("/api/publish/run", {}))))
-            worker.start()
-            self.assertTrue(entered.wait(10), "the first publish should be under way")
-            with self.assertRaises(urllib.error.HTTPError) as refused:
-                self.post("/api/publish/run", {})
-            self.assertEqual(refused.exception.code, 400)
-            self.assertIn("already running", json.loads(refused.exception.read())["error"])
-            release.set()
-            worker.join(10)
-
-        self.assertEqual(first["published"], 1)
-        self.assertEqual(len(calls), 1, "the refused request must not have published anything")
-        self.assertTrue(self.wait_until(lambda: not handler.publish_lock.locked()),
-                        "the lock is released once the response has been sent")
-
-    def test_a_publish_that_fails_part_way_does_not_leave_the_page_waiting(self):
-        handler = self.photo_search.SearchHandler
-        with patch.object(handler, "_publish_run", side_effect=RuntimeError("disk vanished")):
-            with self.assertRaises(urllib.error.HTTPError) as failed:
-                self.post("/api/publish/run", {})
-            self.assertEqual(failed.exception.code, 500)
-            failed.exception.close()
-
-        self.assertFalse(handler.publish_lock.locked(), "a failure must free the lock for the next attempt")
-        self.assertEqual(handler.publish_progress["state"], "idle")
-
-    def test_publishing_names_is_refused_while_tags_are_being_written(self):
-        handler = self.photo_search.SearchHandler
-        with patch.object(handler, "write_tags_job", {"state": "running"}):
-            with self.assertRaises(urllib.error.HTTPError) as refused:
-                self.post("/api/publish/run", {})
-        self.assertEqual(refused.exception.code, 400)
-        self.assertIn("Tags are being written", json.loads(refused.exception.read())["error"])
-        self.assertFalse(handler.publish_lock.locked())
-
-    def test_publishing_names_during_a_tag_check_says_it_is_a_check(self):
-        handler = self.photo_search.SearchHandler
-        with patch.object(handler, "write_tags_job", {"state": "running", "phase": "checking"}):
-            with self.assertRaises(urllib.error.HTTPError) as refused:
-                self.post("/api/publish/run", {})
-        self.assertIn("being checked", json.loads(refused.exception.read())["error"])
-
     def test_two_tag_runs_cannot_both_start_while_the_first_is_still_preparing(self):
         handler = self.photo_search.SearchHandler
         entered, release = threading.Event(), threading.Event()
@@ -2533,18 +2431,6 @@ class ServerWorkflowTests(unittest.TestCase):
                           lambda handler_self, body: handler_self.send_json({"ok": True})):
             self.assertTrue(self.json_response(self.post("/api/write-tags/batch", {}))["ok"])
         handler.write_tags_job = {"state": "idle", "message": ""}
-
-    def test_tags_cannot_be_written_while_names_are_being_published(self):
-        handler = self.photo_search.SearchHandler
-        self.assertTrue(handler.publish_lock.acquire(blocking=False))
-        try:
-            with self.assertRaises(urllib.error.HTTPError) as refused:
-                self.post("/api/write-tags/batch", {})
-        finally:
-            handler.publish_lock.release()
-        self.assertEqual(refused.exception.code, 400)
-        self.assertIn("published", json.loads(refused.exception.read())["error"])
-        self.assertNotEqual(handler.write_tags_job.get("state"), "running")
 
     def test_another_library_cannot_be_opened_while_tags_are_being_written(self):
         handler = self.photo_search.SearchHandler
@@ -2625,23 +2511,6 @@ class ServerWorkflowTests(unittest.TestCase):
         finally:
             con.close()
         self.assertIsNone(marked, "the restored file no longer carries the name, so it is pending again")
-
-    def test_undoing_a_batch_ignores_photos_that_could_not_carry_names(self):
-        handler = self.photo_search.SearchHandler
-        backup = self.root / "kept.jpg"
-        original = self.root / "target.jpg"
-        backup.write_bytes(b"before")
-        original.write_bytes(b"after")
-
-        handler._restore_people_batch([None, {"backup": backup, "path": original}, None])
-
-        self.assertEqual(original.read_bytes(), b"before")
-        self.assertFalse(backup.exists())
-
-    def test_a_merge_does_not_count_a_photo_that_could_not_carry_names_as_rewritten(self):
-        self.merge_two_people_on_the_sample_photo(rewrite_result=None)
-
-        self.assertEqual(self.last_merge["published"], 0)
 
     def run_meaning_search_with_auto_classify(self):
         handler = self.photo_search.SearchHandler
@@ -2881,15 +2750,21 @@ class ServerWorkflowTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["auto_confirmed"], 1)
 
+        self.assertEqual(self.queued_photos(), [self.asset_id])
+        self.save_publish_settings(keep_write_copies=True)
+        self.assertEqual(self.photo_search.SearchHandler.auto_write_step(now=time.time() + 60), 0.05)
+
         con = sqlite3.connect(self.database)
         con.row_factory = sqlite3.Row
         publication = con.execute(
-            "SELECT operation, backup_path FROM metadata_publications WHERE asset_id=?", (self.asset_id,)
+            "SELECT backup_path FROM metadata_publications WHERE asset_id=?", (self.asset_id,)
         ).fetchone()
         con.close()
         self.assertIsNotNone(publication)
-        self.assertEqual(publication["operation"], "people-auto-confirm")
         self.assertTrue(Path(publication["backup_path"]).is_file())
+        written = self.photo_search._exiftool_values(self.photo)
+        self.assertIn("Auto Confirmed Person", self.photo_search.SearchHandler._metadata_values(
+            written.get("XMP-iptcExt:PersonInImage")))
 
         detail = self.json_response(self.get(f"/api/asset?id={self.asset_id}"))
         self.assertTrue(detail["can_restore_publish"])

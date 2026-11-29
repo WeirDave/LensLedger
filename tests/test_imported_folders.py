@@ -190,7 +190,7 @@ class RenameTests(ImportedFolderCase):
         (asset_id,), = self.query("SELECT id FROM assets WHERE relative_path=?", (self.old_rel,))
         self.execute("INSERT INTO asset_ratings VALUES (?, 4, 'now')", (self.old_rel,))
         self.execute("INSERT INTO asset_annotations VALUES (?, 'Sandcastle', 'summer')", (self.old_rel,))
-        self.execute("INSERT INTO asset_tag_exclusions VALUES (?, 'hidden')", (self.old_rel,))
+        self.execute("INSERT INTO asset_tag_exclusions(relative_path, tag) VALUES (?, 'hidden')", (self.old_rel,))
         self.execute("INSERT INTO folder_tags VALUES ('2026/2026_03_14', 'Added by hand')")
 
         target = self.rename(self.old, "2026_03_14 - Beach day")

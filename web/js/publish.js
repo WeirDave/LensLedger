@@ -136,7 +136,7 @@ function failureHint(item) {
   return hint;
 }
 
-function repairButton(path, why) {
+function repairButton(path, why, repaired) {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'repair-btn';
@@ -149,7 +149,7 @@ function repairButton(path, why) {
       await api('/api/publish/repair', { path });
       btn.textContent = 'Repaired';
       btn.classList.add('repaired');
-      why.textContent = ' — repaired. Write outstanding tags again to write it.';
+      why.textContent = ' — repaired. ' + (repaired || 'Write outstanding tags again to write it.');
     } catch (e) {
       btn.textContent = 'Failed';
       btn.disabled = false;
@@ -159,7 +159,7 @@ function repairButton(path, why) {
   return btn;
 }
 
-function fileReport(title, className, items) {
+function fileReport(title, className, items, repaired) {
   if (!items || !items.length) return null;
   const box = document.createElement('div');
   box.className = 'write-tags-group ' + className;
@@ -178,7 +178,7 @@ function fileReport(title, className, items) {
     row.append(name, why);
     const hint = failureHint(item);
     if (hint) row.append(hint);
-    if (item.repairable === true) row.append(repairButton(item.path, why));
+    if (item.repairable === true) row.append(repairButton(item.path, why, repaired));
     list.append(row);
   });
   box.append(list);
@@ -331,6 +331,61 @@ if ($('cancelWriteTags')) {
     $('cancelWriteTags').disabled = false;
   };
 }
+
+// What the automatic writer still has to do, and what it could not.
+let shownFailures = '';
+let shownWaiting = 0;
+let scrolledToFailures = false;
+
+function renderQueue(queue) {
+  const status = $('queueStatus');
+  const waiting = queue.auto ? queue.waiting : 0;
+  status.hidden = !waiting;
+  status.textContent = photoCount(waiting) + (waiting === 1 ? ' is' : ' are')
+    + ' waiting to be written automatically.'
+    + (queue.paused ? ' Writing is on hold while ' + queue.paused + '.' : '');
+
+  // Redrawn only when it changes, so a button just clicked keeps what it says.
+  const key = JSON.stringify(queue.failures);
+  if (key !== shownFailures) {
+    shownFailures = key;
+    const box = $('notWritten');
+    const group = fileReport('{n} photos could not be written automatically', 'write-tags-failed',
+      queue.failures, queue.auto ? 'It will be written shortly.' : '');
+    // The list carries only the first photos; the heading and the note under
+    // it count them all.
+    if (group && queue.failed > queue.failures.length) {
+      group.querySelector('h4').textContent = queue.failed.toLocaleString()
+        + ' photos could not be written automatically';
+      group.querySelector('.write-tags-more').textContent =
+        (queue.failed - 50).toLocaleString() + ' more not listed.';
+    }
+    box.replaceChildren(...(group ? [group] : []));
+    box.hidden = !group;
+    if (group && !scrolledToFailures && location.hash === '#notWritten') {
+      scrolledToFailures = true;
+      box.scrollIntoView({ block: 'center' });
+    }
+  }
+}
+
+async function pollQueue() {
+  // Often enough to show a change that is only a few seconds from being written.
+  let delay = 3000;
+  try {
+    if (!document.hidden) {
+      const queue = await fetch('/api/write-queue/status?detail=1').then(r => r.json());
+      renderQueue(queue);
+      const waiting = queue.auto ? queue.waiting : 0;
+      if (waiting !== shownWaiting) loadPending();
+      shownWaiting = waiting;
+      if (waiting) delay = 2000;
+    }
+  } catch {}
+  setTimeout(pollQueue, delay);
+}
+
+if ($('queueStatus')) pollQueue();
 
 // Pick a check or run back up if the page was reloaded while it was working,
 // or is still waiting to be confirmed.

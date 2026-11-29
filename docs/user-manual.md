@@ -246,9 +246,9 @@ Rate the photo from one to five stars with the stars under its file name, or pre
 Ratings are kept in LensLedger and shared with your photo files as an XMP star rating (`XMP:Rating`), the one Lightroom and most other programs use.
 
 - **Scanning reads them.** A rating already in a JPEG, HEIC, PNG, WebP or TIFF file shows up here for a photo you have not rated. Your first scan after updating reads every photo once. Ratings in RAW and video files, and in separate `.xmp` sidecar files, are not read.
-- **Write outstanding tags writes them.** Your ratings go into the files, and into the `.xmp` sidecar if you use one. A photo you have not rated is never given a rating, and a rating another program put in its file is left alone.
-- **If the two differ, the one that changed since LensLedger last looked at the file wins.** Re-rate a photo in Lightroom and the new rating appears here on the next scan. Rate it here and the next **Write outstanding tags** puts it in the file. If both changed, yours wins.
-- **Clearing is yours.** A rating you clear here stays cleared, and a rating that disappears from a file (a program that strips metadata, say) never clears yours. Lightroom's *rejected* flag is not read.
+- **They are written for you.** Your ratings go into the files, and into the `.xmp` sidecar if you use one, shortly after you set them, or when you click **Write outstanding tags** if automatic writing is off. A photo you have not rated is never given a rating, and a rating another program put in its file is left alone.
+- **If the two differ, the one that changed since LensLedger last looked at the file wins.** Re-rate a photo in Lightroom and the new rating appears here on the next scan. Rate it here and the next write puts it in the file. If both changed, yours wins.
+- **Clearing is yours.** A rating you clear here is also taken out of the file and stays cleared, and a rating that disappears from a file (a program that strips metadata, say) never clears yours. Lightroom's *rejected* flag is not read.
 
 ### Primary subject
 
@@ -391,11 +391,22 @@ Publishing writes your subjects, people, tags, and descriptions back into the ph
 3. Review the before/after comparison showing exactly what will change
 4. Click **Publish** to write the metadata
 
+### Automatic writing
+
+With **Write changes to photos automatically** on under **Settings > Metadata publishing**, which it is unless you turn it off, a change you make is written into the photo a few seconds after the last change to it: naming a face, adding or confirming a person, People review and its undo, renaming or merging people, adding, hiding or showing a tag, the subject, star ratings, keeping the best of a set of duplicates, and face matches confirmed automatically. Labels from photo tagging, text found in pictures and folder tags picked up by a scan wait for **Write outstanding tags**, as do changes made while the setting was off or before it existed.
+
+- Changes are saved at once and photos are written one at a time in the background, so naming many faces does not hold up the page. Anything still waiting is written the next time LensLedger runs.
+- Writing waits while the photo folder is being scanned and while **Write outstanding tags** is running. It carries on during text recognition, meaning search and face detection.
+- A photo that another program has open is tried again after 30 seconds, 2 minutes and 10 minutes.
+- A photo that could not be written is counted in a **not written** badge in the top bar and listed on the **Publish photos** page with the reason. **Write outstanding tags** tries it again.
+- Each write rewrites the photo file, so a library kept in a cloud folder uploads that photo again. Sidecar files are small and leave the photo untouched.
+- **Undo** in People review writes the corrected names. A name the write took out of the photo is put back.
+
 ### Write outstanding tags
 
 The **Publish photos** page has one **Write outstanding tags** button. It writes everything LensLedger holds — auto-classified tags, typed tags, confirmed people, the subject, any text found in the picture, and star ratings — into every photo that has changed since it was last written. People who have been named but not yet written are listed under **Names waiting to be written**, and their photos are written first.
 
-The button first checks which photos need writing. The check works from LensLedger's database without opening the photos, and **Stop checking** ends it. LensLedger then shows how many photos need writing and how many are already up to date, and writes nothing until the run is confirmed. If there is not enough room for the safety copies it says how short it is. The run shows progress and can be stopped with **Stop writing**; it stops between photos, so nothing is ever left half-written.
+The button first checks which photos need writing. The check works from LensLedger's database without opening the photos, and **Stop checking** ends it. LensLedger then shows how many photos need writing and how many are already up to date, and writes nothing until the run is confirmed. If there is not enough room for the safety copies it says how short it is. The run shows progress and can be stopped with **Stop writing**; it stops between photos, so nothing is ever left half-written. A photo changed by another program since the last scan is read again before it is written, so tags added there are kept.
 
 A caption or title that a camera or another program put in a photo is not erased. Text found in a picture is written as the caption only when the photo has no other caption. A subject typed in LensLedger replaces the title.
 
@@ -416,7 +427,7 @@ Below the buttons, the **Publish photos** page has an **Activity log** window th
 
 A sidecar carries exactly the same information and never modifies an original. To leave your photos untouched, turn off embedding and tick every file type.
 
-**Write outstanding tags** follows these choices. A photo whose file type is set to neither is listed as skipped, with the reason, and its names stay waiting.
+Automatic writing and **Write outstanding tags** follow these choices. A photo whose file type is set to neither is not written, and **Write outstanding tags** lists it as skipped, with the reason.
 
 When a file type's sidecar box is off, LensLedger's own sidecar for a photo of that type is moved to the safety copies the next time tags are embedded in that photo, and cleared with them. A sidecar written by another program, such as Lightroom, is never moved. Neither is one that another file with the same name in that folder also uses: `IMG_0001.jpg` and `IMG_0001.cr2` share `IMG_0001.xmp`.
 
@@ -427,11 +438,7 @@ Writing a sidecar follows the same rules. LensLedger never writes over an `.xmp`
 - A **safety copy** of the whole photo is made before every write, and verified against the original before anything is changed
 - After writing, LensLedger checks the picture itself is unchanged, and puts the original back automatically if it is not
 - Photos stored online only are refused rather than half-written
-- Click **Restore last publish** to put a photo back. This is offered only while the safety copy still exists; **Write outstanding tags** removes its copies after checking each photo unless they are set to be kept — once copies are cleared, either by you or by the limits in Settings, that write can no longer be undone
-
-### Auto-publishing
-
-When you confirm people in the **Review people** page, their names are automatically published to the JPEG metadata.
+- Click **Restore last publish** to put a photo back. This is offered only while the safety copy still exists; automatic writing and **Write outstanding tags** remove their copies after checking each photo unless they are set to be kept — once copies are cleared, either by you or by the limits in Settings, that write can no longer be undone
 
 ---
 
@@ -528,10 +535,11 @@ Choose the CLIP model for meaning search. See [Meaning search](#meaning-search-o
 
 | Setting | Default | Description |
 |---------|---------|-------------|
+| Write changes to photos automatically | On | Write each change into the photo a few seconds after it is made. Off leaves everything to **Write outstanding tags** |
 | Embed tags in photo files | On | Write metadata inside JPEG, HEIC/HEIF, PNG, WebP and TIFF files |
 | Sidecar (.xmp) files for | GIF and BMP | The file types that get an `.xmp` companion file beside each photo |
 | Auto-classify photos after meaning search | On | Tag photos with what they show automatically once meaning search finishes (Run all scans, folder watching and Auto-import always tag photos) |
-| Keep safety copies after writing tags | Off | Off removes each **Write outstanding tags** copy once the photo passes its check. On keeps the copies within the limits below |
+| Keep safety copies after writing tags | Off | Off removes each automatic or **Write outstanding tags** copy once the photo passes its check. On keeps the copies within the limits below |
 | Keep photo safety copies for (days) | 30 | Copies older than this are cleared automatically. 0 keeps them forever |
 | Total size limit for safety copies (GB) | 20 | When the copies exceed this, the oldest go first. 0 means no limit |
 

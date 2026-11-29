@@ -8,6 +8,7 @@ import sqlite3
 import shutil
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -682,6 +683,9 @@ class TestWriteTagsEndpoint(unittest.TestCase):
             "/api/person/add", {"id": self.asset_id, "name": name},
         ))
         self.assertTrue(result["ok"], result)
+        # What the automatic writer's thread does a few seconds later.
+        step = self.photo_search.SearchHandler.auto_write_step
+        self.assertEqual(step(now=time.time() + 60), 0.05, "the photo was queued and written")
 
     def _list_field(self, values, field):
         return sorted(self.photo_search.SearchHandler._metadata_values(values.get(field)))

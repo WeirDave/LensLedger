@@ -158,7 +158,7 @@ function updateSummary() {
   const wrong = rejected.size;
   const matches = batch.length - wrong;
   $('selectionSummary').textContent = matches + ' confirmed' + (wrong ? ' · ' + wrong + ' rejected' : '');
-  $('confirmBatch').textContent = 'Save & publish ' + batch.length + ' decision' + (batch.length === 1 ? '' : 's');
+  $('confirmBatch').textContent = 'Save ' + batch.length + ' decision' + (batch.length === 1 ? '' : 's');
 }
 
 let openItem = null;

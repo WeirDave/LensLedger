@@ -1,0 +1,651 @@
+"""Changes are queued and written into the photo shortly afterwards."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import tag_queue
+import test_server
+
+PEOPLE = "XMP-iptcExt:PersonInImage"
+KEYWORDS = "XMP-dc:Subject"
+
+
+class AutoWriteTestCase(unittest.TestCase):
+    """One synthetic photo in a library of its own, behind a running server."""
+
+    get = test_server.ServerWorkflowTests.get
+    post = test_server.ServerWorkflowTests.post
+    json_response = test_server.ServerWorkflowTests.json_response
+    save_publish_settings = test_server.ServerWorkflowTests.save_publish_settings
+
+    def setUp(self):
+        test_server.ServerWorkflowTests.setUp(self)
+        self.handler = self.photo_search.SearchHandler
+        self.handler.write_tags_job = {"state": "idle", "message": ""}
+        self.handler.write_tags_plan = None
+        self.handler.restart_requested = False
+        if not self.photo_search.EXIFTOOL_PATH.is_file():
+            test_server.ServerWorkflowTests.tearDown(self)
+            self.skipTest("bundled ExifTool is not present")
+
+    tearDown = test_server.ServerWorkflowTests.tearDown
+
+    # ------------------------------------------------------------- helpers
+    def write_queued(self, ahead=60):
+        """What the writer's thread does once the photos have been left alone."""
+        for _ in range(50):
+            if self.handler.auto_write_step(now=time.time() + ahead) != 0.05:
+                return
+        self.fail("the queue did not empty")
+
+    def send(self, path, **body):
+        return self.json_response(self.post(path, body))
+
+    def sql(self, statement, *values):
+        con = sqlite3.connect(self.database)
+        try:
+            with con:
+                return con.execute(statement, values).fetchall()
+        finally:
+            con.close()
+
+    def queue(self):
+        return self.sql("SELECT asset_id, attempts, error FROM tag_write_queue ORDER BY asset_id")
+
+    def edits(self):
+        return self.sql("SELECT kind, name, keyword, person FROM tag_write_edits ORDER BY id")
+
+    def writes(self):
+        return self.sql("SELECT COUNT(*) FROM metadata_publications")[0][0]
+
+    def in_file(self, field, photo=None):
+        values = self.photo_search._exiftool_values(photo or self.photo)
+        return sorted(self.photo_search.SearchHandler._metadata_values(values.get(field)))
+
+    def put_in_file(self, *arguments):
+        """What another program does to a photo, between two scans or before one."""
+        self.photo_search._run_exiftool(["-overwrite_original", *arguments, str(self.photo)])
+
+    def scan(self):
+        from photo_index import scan_library
+
+        self.assertEqual(scan_library(self.library, self.database, quiet=True), 0)
+
+    def person(self, name, state=None, asset_id=None):
+        person_id = self.sql("SELECT id FROM people WHERE name=?", name)
+        if not person_id:
+            self.sql("INSERT INTO people(name) VALUES (?)", name)
+            person_id = self.sql("SELECT id FROM people WHERE name=?", name)
+        person_id = person_id[0][0]
+        if state:
+            self.sql(
+                """INSERT INTO asset_people(asset_id,person_id,state,confidence,source,updated_at)
+                   VALUES (?,?,?,0.9,'test','2026-01-01T00:00:00+00:00')""",
+                asset_id or self.asset_id, person_id, state,
+            )
+        return person_id
+
+    def face(self):
+        self.sql(
+            """INSERT INTO face_embeddings(source,source_face_id,asset_id,relative_path,dimensions,embedding_f32)
+               VALUES ('test',1,?,?,2,?)""", self.asset_id, self.photo.name, b"12345678")
+        return self.sql("SELECT id FROM face_embeddings")[0][0]
+
+    def failing_write(self, message):
+        return patch.object(self.photo_search, "_run_exiftool_write", side_effect=ValueError(message))
+
+
+class WhatGetsQueuedAndWritten(AutoWriteTestCase):
+    def test_naming_a_face_writes_the_name_after_the_quiet_period(self):
+        before = self.photo.read_bytes()
+        self.send("/api/faces/name", face_id=self.face(), name="Orla Brightwater")
+
+        self.assertEqual(self.photo.read_bytes(), before, "the request itself writes nothing")
+        self.assertEqual([row[0] for row in self.queue()], [self.asset_id])
+        wait = self.handler.auto_write_step(now=time.time())
+        self.assertEqual(self.photo.read_bytes(), before, "the photo has only just changed")
+        self.assertGreater(wait, 0)
+        self.assertLessEqual(wait, tag_queue.QUIET_SECONDS)
+
+        self.write_queued()
+
+        self.assertEqual(self.in_file(PEOPLE), ["Orla Brightwater"])
+        self.assertIn("Orla Brightwater", self.in_file(KEYWORDS))
+        self.assertEqual(self.queue(), [])
+        self.assertIsNotNone(self.sql("SELECT published_at FROM asset_people")[0][0])
+        self.assertEqual(list((self.data / "Metadata Backups").rglob("*.jpg")), [],
+                         "the copy of a photo that passes its check is removed")
+
+    def test_several_changes_to_a_photo_are_one_write(self):
+        self.send("/api/subject", id=self.asset_id, subject="Station steps")
+        self.send("/api/tag/add", id=self.asset_id, tag="harbour, ferry")
+        self.send("/api/rating", ids=[self.asset_id], rating=4)
+        self.send("/api/person/add", id=self.asset_id, name="Marta Quill")
+
+        self.write_queued()
+
+        self.assertEqual(self.writes(), 1)
+        values = self.photo_search._exiftool_values(self.photo)
+        self.assertEqual(values["XMP-dc:Title"], "Station steps")
+        self.assertEqual(str(values["XMP-xmp:Rating"]), "4")
+        for name in ("harbour", "ferry", "Marta Quill"):
+            self.assertIn(name, self.in_file(KEYWORDS))
+
+    def test_each_kind_of_change_queues_the_photo(self):
+        face_id = self.face()
+        person_id = self.person("Casey Example", "suggested")
+        other = self.person("Robin Sample")
+        changes = {
+            "subject": lambda: self.send("/api/subject", id=self.asset_id, subject="Pier"),
+            "tag": lambda: self.send("/api/tag/add", id=self.asset_id, tag="harbour"),
+            "tags in bulk": lambda: self.send("/api/tag/add-batch", ids=[self.asset_id], tag="ferry"),
+            "folder tag": lambda: self.send("/api/folder-tag/add", id=self.asset_id, tag="Regatta"),
+            "tag hidden": lambda: self.send("/api/tag/remove", id=self.asset_id, tag="ferry"),
+            "tag shown": lambda: self.send("/api/tag/restore", id=self.asset_id, tag="ferry"),
+            "rating": lambda: self.send("/api/rating", ids=[self.asset_id], rating=3),
+            "review": lambda: self.send("/api/people/review/decision", asset_id=self.asset_id,
+                                        person_id=person_id, action="confirmed"),
+            "person removed": lambda: self.send("/api/person/state", id=self.asset_id,
+                                                name="Casey Example", state="rejected"),
+            "faces in bulk": lambda: self.send("/api/faces/name-batch", person_id=other, face_ids=[face_id]),
+            "rename": lambda: self.send("/api/person/names", person_id=other, name="Robin Placeholder",
+                                        aliases=[]),
+        }
+        for label, change in changes.items():
+            with self.subTest(change=label):
+                self.sql("DELETE FROM tag_write_queue")
+                change()
+                self.assertEqual([row[0] for row in self.queue()], [self.asset_id])
+
+    def test_saving_what_is_already_there_queues_nothing(self):
+        self.send("/api/subject", id=self.asset_id, subject="Pier")
+        self.send("/api/rating", ids=[self.asset_id], rating=3)
+        self.send("/api/tag/add", id=self.asset_id, tag="harbour")
+        self.sql("DELETE FROM tag_write_queue")
+
+        self.send("/api/subject", id=self.asset_id, subject="Pier")
+        self.send("/api/rating", ids=[self.asset_id], rating=3)
+        self.send("/api/tag/add", id=self.asset_id, tag="harbour")
+
+        self.assertEqual(self.queue(), [])
+
+    def test_with_the_setting_off_nothing_is_queued_or_written(self):
+        self.save_publish_settings(auto_write=False)
+        before = self.photo.read_bytes()
+
+        self.send("/api/person/add", id=self.asset_id, name="Orla Brightwater")
+        self.write_queued()
+
+        self.assertEqual(self.queue(), [])
+        self.assertEqual(self.photo.read_bytes(), before)
+        self.assertIn(self.asset_id, self.handler_for_test()._write_tags_candidates("all"))
+        self.assertEqual(self.json_response(self.get("/api/publish/pending"))["total_photos"], 1)
+
+    def handler_for_test(self):
+        worker = self.handler.__new__(self.handler)
+        worker.library_root, worker.db_path = self.handler.current_library
+        return worker
+
+    def test_names_about_to_be_written_are_not_listed_as_waiting_for_the_button(self):
+        self.send("/api/person/add", id=self.asset_id, name="Orla Brightwater")
+
+        self.assertEqual(self.json_response(self.get("/api/publish/pending"))["total_photos"], 0)
+        status = self.json_response(self.get("/api/write-queue/status"))
+        self.assertEqual((status["auto"], status["waiting"], status["failed"]), (True, 1, 0))
+
+    def test_turning_the_setting_off_holds_what_is_waiting(self):
+        self.send("/api/person/add", id=self.asset_id, name="Orla Brightwater")
+        self.save_publish_settings(auto_write=False)
+        before = self.photo.read_bytes()
+
+        self.write_queued()
+        self.assertEqual(self.photo.read_bytes(), before)
+
+        self.save_publish_settings(auto_write=True)
+        self.write_queued()
+        self.assertEqual(self.in_file(PEOPLE), ["Orla Brightwater"])
+
+    def test_safety_copies_are_kept_when_settings_say_so(self):
+        self.save_publish_settings(keep_write_copies=True)
+        self.send("/api/subject", id=self.asset_id, subject="Pier")
+
+        self.write_queued()
+
+        self.assertEqual(len(list((self.data / "Metadata Backups").rglob("*.jpg"))), 1)
+
+    def test_sidecar_only_settings_leave_the_photo_alone(self):
+        self.save_publish_settings(embed=False, sidecar_types={"jpeg": True})
+        before = self.photo.read_bytes()
+        self.send("/api/person/add", id=self.asset_id, name="Orla Brightwater")
+
+        self.write_queued()
+
+        self.assertEqual(self.photo.read_bytes(), before)
+        self.assertIn("Orla Brightwater", self.photo.with_suffix(".xmp").read_text(encoding="utf-8"))
+        self.assertEqual(self.queue(), [])
+
+    def test_a_file_type_set_to_neither_is_not_written(self):
+        self.save_publish_settings(embed=False, sidecar_types={"jpeg": False})
+        before = self.photo.read_bytes()
+        self.send("/api/person/add", id=self.asset_id, name="Orla Brightwater")
+
+        self.write_queued()
+
+        self.assertEqual(self.photo.read_bytes(), before)
+        self.assertFalse(self.photo.with_suffix(".xmp").exists())
+        self.assertEqual(self.queue(), [])
+        self.assertIsNone(self.sql("SELECT published_at FROM asset_people")[0][0])
+
+    def test_keywords_added_by_another_program_since_the_scan_are_kept(self):
+        self.put_in_file(f"-{KEYWORDS}+=Lighthouse", f"-{PEOPLE}+=Otto Brandt")
+        self.send("/api/tag/add", id=self.asset_id, tag="harbour")
+
+        self.write_queued()
+
+        self.assertIn("Lighthouse", self.in_file(KEYWORDS))
+        self.assertIn("harbour", self.in_file(KEYWORDS))
+        self.assertEqual(self.in_file(PEOPLE), ["Otto Brandt"])
+        self.assertEqual(self.sql("SELECT mtime_ns FROM assets"), [(0,)],
+                         "the next scan still reads what else changed in the file")
+
+    def test_a_cleared_rating_is_taken_out_of_the_photo(self):
+        self.send("/api/rating", ids=[self.asset_id], rating=5)
+        self.write_queued()
+        self.send("/api/rating", ids=[self.asset_id], rating=0)
+
+        self.write_queued()
+
+        self.assertNotIn("XMP-xmp:Rating", self.photo_search._exiftool_values(self.photo))
+        self.assertEqual(self.edits(), [])
+        self.scan()
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM asset_ratings"), [(0,)])
+
+    def test_a_hidden_tag_leaves_the_file_and_comes_back_when_shown(self):
+        self.put_in_file(f"-{KEYWORDS}+=Lighthouse")
+        self.scan()
+
+        self.send("/api/tag/remove", id=self.asset_id, tag="Lighthouse")
+        self.write_queued()
+        self.assertNotIn("Lighthouse", self.in_file(KEYWORDS))
+
+        self.send("/api/tag/restore", id=self.asset_id, tag="Lighthouse")
+        self.write_queued()
+        self.assertIn("Lighthouse", self.in_file(KEYWORDS))
+        self.assertEqual(self.edits(), [])
+
+    def test_renaming_a_person_replaces_the_name_in_the_photo(self):
+        self.send("/api/person/add", id=self.asset_id, name="Casey Example")
+        self.write_queued()
+        person_id = self.sql("SELECT id FROM people")[0][0]
+
+        self.send("/api/person/names", person_id=person_id, name="Casey Placeholder", aliases=[])
+        self.write_queued()
+
+        self.assertEqual(self.in_file(PEOPLE), ["Casey Placeholder"])
+        self.assertNotIn("Casey Example", self.in_file(KEYWORDS))
+
+    def test_changing_only_the_capitals_of_a_name_rewrites_it(self):
+        self.send("/api/person/add", id=self.asset_id, name="casey example")
+        self.write_queued()
+        person_id = self.sql("SELECT id FROM people")[0][0]
+
+        self.send("/api/person/names", person_id=person_id, name="Casey Example", aliases=[])
+        self.write_queued()
+
+        self.assertEqual(self.in_file(PEOPLE), ["Casey Example"])
+        self.assertEqual([name for name in self.in_file(KEYWORDS) if name.casefold() == "casey example"],
+                         ["Casey Example"])
+
+    def test_merging_people_removes_the_other_name_from_the_photo(self):
+        self.send("/api/person/add", id=self.asset_id, name="C. Example")
+        self.write_queued()
+        source = self.sql("SELECT id FROM people")[0][0]
+        target = self.person("Casey Example", "confirmed")
+
+        with patch.object(self.photo_search, "learn_faces", return_value={"suggestions": 0}):
+            self.send("/api/person/merge", target_person_id=target, source_person_ids=[source])
+        self.write_queued()
+
+        self.assertEqual(self.in_file(PEOPLE), ["Casey Example"])
+        self.assertNotIn("C. Example", self.in_file(KEYWORDS))
+
+    def test_a_description_typed_in_publish_metadata_survives_later_writes(self):
+        preview = self.send("/api/publish/preview", id=self.asset_id, description="A quiet pier")
+        self.send("/api/publish", id=self.asset_id, description="A quiet pier",
+                  expected_after=preview["after"])
+
+        self.send("/api/tag/add", id=self.asset_id, tag="harbour")
+        self.write_queued()
+
+        self.assertEqual(
+            self.photo_search._exiftool_values(self.photo)["XMP-dc:Description"], "A quiet pier")
+
+
+    def test_face_matches_confirmed_automatically_are_queued(self):
+        import struct
+
+        from photo_index import scan_library
+
+        second = self.library / "2026-08-10 second.jpg"
+        second.write_bytes(self.photo.read_bytes() + b"\0")
+        self.assertEqual(scan_library(self.library, self.database, quiet=True), 0)
+        other_id = self.sql("SELECT id FROM assets WHERE relative_path=?", second.name)[0][0]
+        person_id = self.person("Casey Example", "confirmed")
+        vector = struct.pack("<4f", 1.0, 0.0, 0.0, 0.0)
+        for number, asset_id, owner in ((1, self.asset_id, person_id), (2, other_id, None)):
+            self.sql(
+                """INSERT INTO face_embeddings(source,source_face_id,asset_id,relative_path,dimensions,
+                       embedding_f32,person_id,box_left,box_top,box_right,box_bottom)
+                   VALUES ('test',?,?,'x',4,?,?,0.1,0.1,0.5,0.5)""", number, asset_id, vector, owner)
+
+        found = self.send("/api/faces/find-more", person_id=person_id, exclude_face_ids=[])
+
+        self.assertEqual(found["auto_confirmed"], 1)
+        self.assertEqual([row[0] for row in self.queue()], [other_id])
+
+    def test_publish_metadata_leaves_a_waiting_rating_to_be_written(self):
+        self.send("/api/rating", ids=[self.asset_id], rating=4)
+        preview = self.send("/api/publish/preview", id=self.asset_id, description="")
+        self.send("/api/publish", id=self.asset_id, description="", expected_after=preview["after"])
+
+        self.write_queued()
+
+        self.assertEqual(str(self.photo_search._exiftool_values(self.photo)["XMP-xmp:Rating"]), "4")
+
+
+class PeopleReviewUndo(AutoWriteTestCase):
+    def decide(self, person_id, action, **extra):
+        return self.send("/api/people/review/decision", asset_id=self.asset_id,
+                         person_id=person_id, action=action, **extra)["action_id"]
+
+    def undo(self, action_id):
+        self.send("/api/people/review/undo", action_id=action_id)
+
+    def test_undoing_before_the_write_leaves_the_photo_untouched(self):
+        person_id = self.person("Casey Example", "suggested")
+        before = self.photo.read_bytes()
+
+        self.undo(self.decide(person_id, "confirmed"))
+        self.write_queued()
+
+        self.assertEqual(self.queue(), [])
+        self.assertEqual(self.edits(), [])
+        self.assertEqual(self.photo.read_bytes(), before)
+
+    def test_undoing_a_rejection_before_the_write_forgets_the_removal(self):
+        person_id = self.person("Casey Example", "suggested")
+
+        self.undo(self.decide(person_id, "rejected"))
+
+        self.assertEqual((self.queue(), self.edits()), ([], []))
+
+    def test_undoing_a_written_confirmation_takes_the_name_out(self):
+        self.send("/api/subject", id=self.asset_id, subject="Pier")
+        self.write_queued()
+        person_id = self.person("Casey Example", "suggested")
+        action_id = self.decide(person_id, "confirmed")
+        self.write_queued()
+        self.assertEqual(self.in_file(PEOPLE), ["Casey Example"])
+
+        self.undo(action_id)
+        self.write_queued()
+
+        self.assertEqual(self.in_file(PEOPLE), [])
+        self.assertNotIn("Casey Example", self.in_file(KEYWORDS))
+        self.assertEqual(self.photo_search._exiftool_values(self.photo)["XMP-dc:Title"], "Pier",
+                         "undo writes forward, so later changes stay")
+
+    def test_undoing_a_written_rejection_puts_back_another_programs_name(self):
+        self.put_in_file(f"-{PEOPLE}+=Casey Example", f"-{KEYWORDS}+=Casey Example")
+        self.scan()
+        person_id = self.person("Casey Example", "suggested")
+        action_id = self.decide(person_id, "rejected")
+        self.write_queued()
+        self.assertEqual(self.in_file(PEOPLE), [])
+
+        self.undo(action_id)
+        self.write_queued()
+
+        self.assertEqual(self.in_file(PEOPLE), ["Casey Example"])
+        self.assertIn("Casey Example", self.in_file(KEYWORDS))
+
+    def test_a_correction_and_its_undo(self):
+        self.put_in_file(f"-{PEOPLE}+=Casey Example")
+        self.scan()
+        person_id = self.person("Casey Example", "suggested")
+        action_id = self.decide(person_id, "corrected", corrected_name="Robin Sample")
+        self.write_queued()
+        self.assertEqual(self.in_file(PEOPLE), ["Robin Sample"])
+
+        self.undo(action_id)
+        self.write_queued()
+
+        self.assertEqual(self.in_file(PEOPLE), ["Casey Example"])
+        self.assertNotIn("Robin Sample", self.in_file(KEYWORDS))
+
+    def test_a_rejection_with_the_setting_off_is_carried_out_by_the_button(self):
+        self.put_in_file(f"-{PEOPLE}+=Casey Example", f"-{KEYWORDS}+=Casey Example")
+        self.scan()
+        self.save_publish_settings(auto_write=False)
+        self.decide(self.person("Casey Example", "suggested"), "rejected")
+
+        self.run_write_outstanding_tags()
+
+        self.assertEqual(self.in_file(PEOPLE), [])
+        self.assertNotIn("Casey Example", self.in_file(KEYWORDS))
+        self.assertEqual(self.edits(), [])
+
+    def run_write_outstanding_tags(self):
+        self.send("/api/write-tags/check", scope="all")
+        self.wait_for_job({"ready", "complete", "error"})
+        if self.handler.write_tags_job["state"] == "ready":
+            self.send("/api/write-tags/batch", scope="all")
+            self.wait_for_job({"complete", "error"})
+        self.assertEqual(self.handler.write_tags_job["state"], "complete", self.handler.write_tags_job)
+
+    def wait_for_job(self, states):
+        deadline = time.monotonic() + 60
+        while self.handler.write_tags_job["state"] not in states:
+            self.assertLess(time.monotonic(), deadline, self.handler.write_tags_job)
+            time.sleep(0.02)
+
+
+class WaitingAndFailing(AutoWriteTestCase):
+    def add_person(self):
+        self.send("/api/person/add", id=self.asset_id, name="Orla Brightwater")
+
+    def test_a_busy_file_is_tried_again_and_then_listed(self):
+        self.add_person()
+        now = time.time() + 60
+        with self.failing_write("Error renaming temporary file"):
+            for attempt, delay in enumerate(tag_queue.RETRY_DELAYS, 1):
+                self.handler.auto_write_step(now=now)
+                self.assertEqual(self.queue(), [(self.asset_id, attempt, "")])
+                self.assertAlmostEqual(
+                    self.handler.auto_write_step(now=now), delay, delta=0.5)
+                now += delay + 1
+            self.handler.auto_write_step(now=now)
+
+        [(_asset, attempts, error)] = self.queue()
+        self.assertEqual(attempts, len(tag_queue.RETRY_DELAYS) + 1)
+        self.assertIn("renaming", error)
+        status = self.json_response(self.get("/api/write-queue/status?detail=1"))
+        self.assertEqual((status["waiting"], status["failed"]), (0, 1))
+        [failure] = status["failures"]
+        self.assertEqual((failure["path"], failure["kind"]), (self.photo.name, "file_in_use"))
+        self.assertIsNone(self.handler.auto_write_step(now=now + 3600), "nothing is left to try")
+        self.assertEqual(self.json_response(self.get("/api/publish/pending"))["total_photos"], 1)
+
+    def test_a_failure_that_will_not_pass_is_listed_at_once_and_the_name_is_saved(self):
+        self.add_person()
+        with self.failing_write("Not a valid JPG"):
+            self.write_queued()
+
+        [(_asset, attempts, error)] = self.queue()
+        self.assertEqual((attempts, error), (1, "Not a valid JPG"))
+        self.assertEqual(self.sql("SELECT state FROM asset_people"), [("confirmed",)])
+        self.assertTrue(self.json_response(
+            self.get("/api/write-queue/status?detail=1"))["failures"][0]["repairable"])
+
+    def test_a_new_change_tries_a_listed_photo_again(self):
+        self.add_person()
+        with self.failing_write("Not a valid JPG"):
+            self.write_queued()
+
+        self.send("/api/tag/add", id=self.asset_id, tag="harbour")
+
+        self.assertEqual(self.queue(), [(self.asset_id, 0, "")])
+        self.write_queued()
+        self.assertEqual(self.queue(), [])
+
+    def test_another_programs_sidecar_is_listed_and_left_alone(self):
+        self.save_publish_settings(embed=False, sidecar_types={"jpeg": True})
+        foreign = self.photo.with_suffix(".xmp")
+        foreign.write_text("<x:xmpmeta xmlns:x='adobe:ns:meta/'>another program</x:xmpmeta>",
+                           encoding="utf-8")
+        self.add_person()
+
+        self.write_queued()
+
+        self.assertIn("sidecar", self.queue()[0][2])
+        self.assertIn("another program", foreign.read_text(encoding="utf-8"))
+
+    def test_a_missing_photo_gets_no_sidecar(self):
+        self.save_publish_settings(embed=False, sidecar_types={"jpeg": True})
+        self.add_person()
+        self.photo.unlink()
+
+        self.write_queued()
+
+        self.assertIn("no longer on disk", self.queue()[0][2])
+        self.assertFalse(self.photo.with_suffix(".xmp").exists())
+
+    def test_a_write_cut_off_earlier_is_not_written_over(self):
+        self.sql(
+            """INSERT INTO metadata_publications
+               (asset_id,relative_path,backup_path,before_json,after_json,published_at)
+               VALUES (?,?,'copy.jpg','{}','{}','2026-01-01T00:00:00+00:00')""",
+            self.asset_id, self.photo.name)
+        before = self.photo.read_bytes()
+        self.add_person()
+
+        self.write_queued()
+
+        self.assertEqual(self.photo.read_bytes(), before)
+        self.assertIn("cut off", self.queue()[0][2])
+
+        self.send("/api/publish/interrupted", action="keep")
+        self.write_queued()
+        self.assertEqual(self.in_file(PEOPLE), ["Orla Brightwater"])
+
+    def test_writing_waits_for_scans_and_for_write_outstanding_tags(self):
+        self.add_person()
+        before = self.photo.read_bytes()
+        for attribute, job in (("write_tags_job", {"state": "running"}),
+                               ("library_job", {"state": "scanning"})):
+            with self.subTest(job=attribute), patch.object(self.handler, attribute, job):
+                self.assertEqual(self.handler.auto_write_step(now=time.time() + 60), 1.0)
+                self.assertEqual(self.photo.read_bytes(), before)
+                self.assertTrue(self.json_response(self.get("/api/write-queue/status"))["paused"])
+
+    def test_writing_carries_on_during_the_other_scans(self):
+        self.add_person()
+        with patch.object(self.handler, "ocr_job", {"state": "running"}), \
+             patch.object(self.handler, "face_scan_job", {"state": "running"}):
+            self.write_queued()
+
+        self.assertEqual(self.queue(), [])
+
+    def test_a_change_made_during_a_write_is_written_next(self):
+        self.add_person()
+        real = self.photo_search._run_exiftool_write
+        added = []
+
+        def write_while_tagging(options, target):
+            if not added:
+                added.append(True)
+                self.send("/api/tag/add", id=self.asset_id, tag="harbour")
+            return real(options, target)
+
+        with patch.object(self.photo_search, "_run_exiftool_write", write_while_tagging):
+            self.assertEqual(self.handler.auto_write_step(now=time.time() + 60), 0.05)
+            self.assertEqual([row[0] for row in self.queue()], [self.asset_id])
+            self.assertNotIn("harbour", self.in_file(KEYWORDS))
+            self.write_queued()
+
+        self.assertIn("harbour", self.in_file(KEYWORDS))
+        self.assertEqual(self.queue(), [])
+
+    def test_a_photo_in_the_review_bin_waits_there(self):
+        self.add_person()
+        self.sql("UPDATE assets SET in_review_bin=1")
+        before = self.photo.read_bytes()
+
+        self.write_queued()
+
+        self.assertEqual(self.photo.read_bytes(), before)
+        self.assertEqual(len(self.queue()), 1)
+
+    def test_restoring_a_safety_copy_takes_the_photo_off_the_queue(self):
+        self.save_publish_settings(keep_write_copies=True)
+        self.add_person()
+        self.write_queued()
+        self.send("/api/tag/add", id=self.asset_id, tag="harbour")
+
+        self.send("/api/publish/restore", id=self.asset_id)
+
+        self.assertEqual(self.queue(), [])
+
+    def test_write_outstanding_tags_writes_a_listed_photo_and_clears_it(self):
+        self.add_person()
+        with self.failing_write("Not a valid JPG"):
+            self.write_queued()
+
+        PeopleReviewUndo.run_write_outstanding_tags(self)
+
+        self.assertEqual(self.in_file(PEOPLE), ["Orla Brightwater"])
+        self.assertEqual(self.queue(), [])
+
+    wait_for_job = PeopleReviewUndo.wait_for_job
+
+    def test_the_queue_outlives_the_photo_it_names_no_longer(self):
+        from photo_index import connect
+
+        self.add_person()
+        with connect(Path(self.database)) as con:
+            con.execute("DELETE FROM assets")
+
+        self.assertEqual(self.queue(), [])
+
+
+class TheWriterThread(unittest.TestCase):
+    def test_it_calls_the_step_until_stopped_and_survives_an_error(self):
+        called, twice = [], threading.Event()
+
+        def step():
+            called.append(True)
+            if len(called) == 1:
+                writer.wake()
+                raise RuntimeError("catalog unavailable")
+            twice.set()
+            return None
+
+        writer = tag_queue.TagWriter(step)
+        writer.IDLE_SECONDS = 0.01
+        writer.start()
+        self.assertTrue(twice.wait(5))
+        writer.stop(5)
+        count = len(called)
+        time.sleep(0.05)
+
+        self.assertEqual(len(called), count, "nothing runs after stop")
+
+
+if __name__ == "__main__":
+    unittest.main()

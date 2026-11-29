@@ -48,7 +48,7 @@ MEDIA_EXTENSIONS = {
 RAW_EXTENSIONS = {".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".raf"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".wmv", ".mpg", ".mpeg", ".mkv"}
 IMAGE_EXTENSIONS = MEDIA_EXTENSIONS - VIDEO_EXTENSIONS - RAW_EXTENSIONS
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 # From this version on, a photo's id is the rowid of its row in the search
 # table, so that one row can be found without reading the whole table.
 SEARCH_ROWID_VERSION = 29
@@ -195,9 +195,13 @@ CREATE TABLE IF NOT EXISTS asset_annotations (
     tags TEXT NOT NULL DEFAULT ''
 );
 
+-- in_keywords and in_people say where the photo file carried a tag when it was
+-- hidden, so showing it again can put it back after a write has taken it out.
 CREATE TABLE IF NOT EXISTS asset_tag_exclusions (
     relative_path TEXT NOT NULL,
     tag TEXT NOT NULL COLLATE NOCASE,
+    in_keywords INTEGER NOT NULL DEFAULT 0,
+    in_people INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (relative_path, tag)
 );
 
@@ -391,6 +395,26 @@ CREATE TABLE IF NOT EXISTS library_metadata (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+-- Photos whose changes are waiting to be written into them, and what such a
+-- write has to take out or put back (see tag_queue).
+CREATE TABLE IF NOT EXISTS tag_write_queue (
+    asset_id INTEGER PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+    token TEXT NOT NULL,
+    due_at REAL NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS tag_write_edits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('name','rating')),
+    name TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
+    keyword INTEGER NOT NULL DEFAULT 0,
+    person INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_tag_write_edits_asset ON tag_write_edits(asset_id);
 """ + SEARCH_TABLE
 
 
@@ -499,6 +523,10 @@ def _configure_connection(con: sqlite3.Connection) -> sqlite3.Connection:
     person_columns = {row[1] for row in con.execute("PRAGMA table_info(people)")}
     if "card_asset_id" not in person_columns:
         con.execute("ALTER TABLE people ADD COLUMN card_asset_id INTEGER REFERENCES assets(id) ON DELETE SET NULL")
+    exclusion_columns = {row[1] for row in con.execute("PRAGMA table_info(asset_tag_exclusions)")}
+    for name in ("in_keywords", "in_people"):
+        if name not in exclusion_columns:
+            con.execute(f"ALTER TABLE asset_tag_exclusions ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
     review_action_columns = {row[1] for row in con.execute("PRAGMA table_info(people_review_actions)")}
     if "face_disposition" not in review_action_columns:
         con.execute("ALTER TABLE people_review_actions ADD COLUMN face_disposition TEXT")

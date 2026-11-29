@@ -6,6 +6,16 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.58.0 — 2026-11-29
+
+- Changes were written into photos automatically a few seconds after they were made: names, tags, hidden tags, subjects and star ratings. **Settings → Metadata publishing → Write changes to photos automatically** (on by default) controlled this. **Write outstanding tags** remained for anything not yet written.
+- Photos that could not be written were counted in a **not written** badge in the top bar and listed on the **Publish photos** page with the reason.
+- Adding, confirming, reviewing, renaming and merging people no longer waited for the photo to be rewritten. The change was saved even when the photo could not be written, wrote all of the photo's tags, followed the embed and sidecar settings, and followed **Keep safety copies after writing tags**.
+- **Undo** in People review wrote the corrected names instead of copying the earlier file back.
+- Clearing a star rating also removed it from the photo.
+- Writing tags kept keywords and names that another program had added to a photo since the last scan.
+- A description entered through **Preview & publish** was no longer replaced or cleared by a later write.
+
 ## 1.57.2 — 2026-11-28
 
 - A photo's page showed accented letters in an EXIF description, creator or copyright line correctly instead of as garbled characters, including on PNG and WebP photos. Publishing from the **Description** box no longer wrote the garbled text into the photo.
