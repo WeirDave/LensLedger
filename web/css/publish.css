@@ -23,8 +23,10 @@ main{padding:18px 20px 60px;max-width:1200px}
 @media(max-width:600px){main{padding:12px 10px 40px}.publish-summary{flex-wrap:wrap;font-size:14px}.publish-summary .count{font-size:22px}.publish-table th,.publish-table td{padding:6px 8px;font-size:12px}.topbar img{width:48px;height:48px}}
 
 .write-tags-status{margin-bottom:10px;font-size:14px;font-weight:600}
-.write-tags-status[hidden],.write-tags-report[hidden],#writeTagsBarWrap[hidden]{display:none}
-#writeTagsBarWrap{margin-bottom:14px}
+.write-tags-status[hidden],.write-tags-report[hidden],#writeTagsBarWrap[hidden],#garbledBarWrap[hidden]{display:none}
+#writeTagsBarWrap,#garbledBarWrap{margin-bottom:14px}
+.garbled-summary{margin:0 0 12px;font-size:14px;font-weight:600}
+.write-tags-group ul.garbled-list{max-height:360px;overflow:auto;scrollbar-width:thin}
 .write-tags-report{display:grid;gap:12px;margin-bottom:18px}
 .write-tags-group{padding:12px 14px;background:var(--surface2);border:1px solid var(--border);border-radius:10px}
 .write-tags-group h4{margin:0 0 8px;font-size:13px;font-weight:700}

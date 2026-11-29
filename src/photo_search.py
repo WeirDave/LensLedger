@@ -78,6 +78,7 @@ from lensledger_updater import (check_for_update, is_managed_install, managed_in
 from metadata_reader import pixel_hash as _pixel_hash, read_embedded_metadata
 from video_frames import video_frame
 import metadata_backups
+import garbled_keywords
 import tag_queue
 from photo_index import (
     EMBEDDED_TAG_EXTENSIONS, EMBEDDED_TAGS_VERSION, IMAGE_EXTENSIONS, MEDIA_EXTENSIONS, SCHEMA_VERSION, VIDEO_EXTENSIONS, content_hash, SQLITE_BUSY_TIMEOUT_MS, connect,
@@ -1067,6 +1068,9 @@ ACTION_LABELS = {
     "/api/publish/restore": "Restore a photo from its safety copy",
     "/api/publish/interrupted": "Settle interrupted photo writes",
     "/api/publish/repair": "Repair a photo",
+    "/api/garbled-keywords/check": "Check photos for garbled keywords",
+    "/api/garbled-keywords/remove": "Remove garbled keywords",
+    "/api/garbled-keywords/cancel": "Garbled keywords — stop requested",
     "/api/photo-backups/clear": "Clear photo safety copies",
     "/api/database/backup": "Create database backup",
     "/api/settings/save": "Save settings",
@@ -2192,6 +2196,11 @@ class SearchHandler(BaseHTTPRequestHandler):
     # The photos the last check found to need writing, held until the run is
     # confirmed or declined.
     write_tags_plan: dict[str, object] | None = None
+    keyword_cleanup_lock = threading.Lock()
+    keyword_cleanup_job: dict[str, object] = {"state": "idle", "message": ""}
+    keyword_cleanup_cancel = threading.Event()
+    # The keywords the last check listed for removal, photo by photo.
+    keyword_cleanup_plan: dict[str, object] | None = None
     scan_all_lock = threading.Lock()
     scan_all_job: dict[str, object] = {"state": "idle", "message": ""}
     scan_all_cancel = threading.Event()
@@ -2389,6 +2398,8 @@ class SearchHandler(BaseHTTPRequestHandler):
             return self.photo_backups_status()
         if url.path == "/api/write-tags/status":
             return self.write_tags_status()
+        if url.path == "/api/garbled-keywords/status":
+            return self.garbled_keywords_status(params)
         if url.path == "/api/log/live":
             after = params.get("after", ["0"])[0]
             return self.send_json({"ok": True, **recent_log_lines(int(after) if after.lstrip("-").isdecimal() else 0)})
@@ -2646,6 +2657,12 @@ class SearchHandler(BaseHTTPRequestHandler):
             return self.write_tags_check(body)
         if route == "/api/write-tags/batch":
             return self.write_tags_batch(body)
+        if route == "/api/garbled-keywords/check":
+            return self.garbled_keywords_check(body)
+        if route == "/api/garbled-keywords/remove":
+            return self.garbled_keywords_remove(body)
+        if route == "/api/garbled-keywords/cancel":
+            return self.garbled_keywords_cancel(body)
         if route == "/api/settings/save":
             return self.save_settings_api(body)
         if route == "/api/settings/remove-library":
@@ -3207,6 +3224,21 @@ class SearchHandler(BaseHTTPRequestHandler):
 <p>The button first checks which photos need writing. The check works from LensLedger&rsquo;s database without opening the photos, and <strong>Stop checking</strong> ends it. LensLedger then shows how many photos need writing and how many are already up to date, and writes nothing until the run is confirmed. If there is not enough room for the safety copies it says how short it is. The run shows progress and <strong>Stop writing</strong> stops it between photos, so nothing is left half-written. A photo changed by another program since the last scan is read again before it is written, so tags added there are kept.</p>
 <p>A caption or title that a camera or another program put in a photo is not erased. Text found in a picture is written as the caption only when the photo has no other caption. A subject typed in LensLedger replaces the title.</p>
 <p>Anything a file cannot carry is listed underneath with the reason, with a <strong>Repair</strong> button beside a damaged JPEG that can be repaired. A file that cannot hold embedded tags at all gets a sidecar file beside it instead and is named as having done so.</p>
+<h3>Garbled keywords</h3>
+<p>LensLedger versions before 1.57.1 could add garbled copies of accented names and keywords to photos, such as <code>Zo&Atilde;&laquo; Quill</code> beside <code>Zo&euml; Quill</code>, with further copies on later writes. When the database lists a photo that may hold one, the <a href="/publish">Publish photos</a> page shows a <strong>Garbled keywords</strong> card.</p>
+<ol>
+<li>Click <strong>Check photos</strong>. LensLedger reads those photos and lists each keyword it can remove beside the one that stays. Nothing is written.</li>
+<li>Click <strong>Remove garbled keywords</strong> and confirm. Only the listed keywords are removed. <strong>Stop</strong> ends after the current photo.</li>
+</ol>
+<ul>
+<li>A keyword counts as garbled only when it is an exact garbled copy of another keyword or person name in the same photo. A garbled keyword whose original is not in the photo is left, and so is one that differs in capital letters or spelling, or that an older version cut short.</li>
+<li>Only the keyword fields change. Captions, titles, ratings, the list of people in the photo, and tags typed in LensLedger are not touched.</li>
+<li>A garbled keyword that is also a tag or person in LensLedger, or one of the photo&rsquo;s listed people, is left and named under <strong>left in place</strong>, because the next write would put it back.</li>
+<li>Each photo is copied first and checked afterwards. If the picture or anything other than the listed keywords has changed, the copy is put back and the photo is reported.</li>
+<li>These copies are kept within the safety copy limits in Settings, whether or not <strong>Keep safety copies after writing tags</strong> is on. <strong>Restore last publish</strong> on the photo&rsquo;s page puts a photo back until LensLedger next writes to it.</li>
+<li>The list comes from the database, so run a scan first if other programs have changed photos. Missing and online-only photos are listed as skipped.</li>
+<li>Removing waits while the photo folder is being scanned and while <strong>Write outstanding tags</strong> is running.</li>
+</ul>
 <h3>Activity log</h3>
 <p>Below the buttons, the <a href="/publish">Publish photos</a> page has an <strong>Activity log</strong> window that shows what LensLedger is doing as it happens &mdash; the same lines the terminal window prints. Starting <strong>Classify photos</strong> or <strong>Write outstanding tags</strong> shows each step, each photo it could not handle, and how the run ended. <strong>Copy</strong> copies the lines and <strong>Clear</strong> empties the window; neither affects the log file. The lines include real photo paths, so remove them before sharing a copy or a screenshot.</p>
 <h3>Sidecar files</h3>
@@ -4590,6 +4622,19 @@ class SearchHandler(BaseHTTPRequestHandler):
 <div class="write-tags-report" id="writeTagsReport" hidden></div>
 <p class="queue-status" id="queueStatus" role="status" hidden></p>
 <div class="write-tags-report" id="notWritten" hidden></div>
+</section>
+<section class="card" id="garbledSection" hidden>
+<h3>Garbled keywords</h3>
+<p>LensLedger versions before 1.57.1 could add garbled copies of accented names and keywords to photos, such as &ldquo;Zo&Atilde;&laquo;&rdquo; beside &ldquo;Zo&euml;&rdquo;. <strong>Check photos</strong> lists them without writing anything. A keyword is listed only when it is an exact garbled copy of another keyword or name in the same photo.</p>
+<p class="garbled-summary" id="garbledSummary" hidden></p>
+<div class="publish-actions">
+<button type="button" class="primary-action" id="checkGarbled">Check photos</button>
+<button type="button" id="removeGarbled" hidden>Remove garbled keywords</button>
+<button type="button" class="secondary" id="cancelGarbled" hidden>Stop</button>
+</div>
+<div class="write-tags-status" id="garbledStatus" role="status" hidden></div>
+<div class="progress-bar-track" id="garbledBarWrap" hidden><div class="progress-bar-fill" id="garbledBar"></div></div>
+<div class="write-tags-report" id="garbledReport" hidden></div>
 </section>
 <section class="card" id="activitySection">
 <h3>Activity log</h3>
@@ -6261,6 +6306,422 @@ class SearchHandler(BaseHTTPRequestHandler):
         if answer["auto"] and answer["waiting"]:
             answer["paused"] = self._auto_write_pause()
         self.send_json(answer)
+
+    # ------------------------------------------------------- garbled keywords
+    def garbled_keywords_status(self, params):
+        with SearchHandler.keyword_cleanup_lock:
+            job = dict(SearchHandler.keyword_cleanup_job)
+        if job.pop("library", str(self.db_path)) != str(self.db_path):
+            job = {"state": "idle", "message": ""}
+        # Counting goes through the whole tag list, so only some requests ask.
+        if params.get("count", [""])[0] == "1":
+            job["candidates"] = 0
+            if Path(self.db_path).is_file():
+                with self.db() as con:
+                    job["candidates"] = len(garbled_keywords.candidate_assets(con))
+        self.send_json(job)
+
+    def garbled_keywords_cancel(self, _body):
+        with SearchHandler.keyword_cleanup_lock:
+            if SearchHandler.keyword_cleanup_job.get("state") != "running":
+                raise ValueError("The garbled keyword cleanup is not running")
+            SearchHandler.keyword_cleanup_cancel.set()
+            SearchHandler.keyword_cleanup_job["message"] = "Stopping after the current photo…"
+        self.send_json({"ok": True, "state": "cancelling"}, 202)
+
+    def _keyword_cleanup_worker(self):
+        """A handler with no request behind it, fixed to this library however
+        the open one changes while it works."""
+        worker = SearchHandler.__new__(SearchHandler)
+        worker.library_root, worker.db_path = self.library_root, self.db_path
+        return worker
+
+    @staticmethod
+    def _refuse_second_keyword_cleanup() -> None:
+        if SearchHandler.keyword_cleanup_job.get("state") == "running":
+            raise ValueError("The garbled keyword cleanup is already running")
+
+    def _report_keyword_cleanup(self, state: str, phase: str, message: str, **extra) -> None:
+        with SearchHandler.keyword_cleanup_lock:
+            SearchHandler.keyword_cleanup_job = {
+                "state": state, "phase": phase, "message": message,
+                "library": str(self.db_path), **extra,
+            }
+
+    def _start_keyword_cleanup_thread(self, work, action, phase: str) -> None:
+        def run_to_the_end():
+            try:
+                work()
+            except BaseException as exc:
+                reason = str(exc) or type(exc).__name__
+                action.failed(reason)
+                self._report_keyword_cleanup("error", phase, f"Stopped part way: {reason}")
+                if not isinstance(exc, Exception):
+                    raise
+
+        threading.Thread(target=run_to_the_end, name="LensLedger-garbled-keywords",
+                         daemon=True).start()
+
+    def garbled_keywords_check(self, _body):
+        """List what could be removed. Reads photos and writes nothing."""
+        worker = self._keyword_cleanup_worker()
+        with SearchHandler.keyword_cleanup_lock:
+            self._refuse_second_keyword_cleanup()
+            with self.db() as con:
+                asset_ids = garbled_keywords.candidate_assets(con)
+            total = len(asset_ids)
+            SearchHandler.keyword_cleanup_cancel.clear()
+            SearchHandler.keyword_cleanup_plan = None
+            SearchHandler.keyword_cleanup_job = {
+                "state": "running", "phase": "checking", "total": total, "done": 0,
+                "message": f"Checking {total:,} photos…", "library": str(self.db_path),
+            }
+        action = Action("Check photos for garbled keywords",
+                        f"{total:,} photos listed by the database")
+
+        def check():
+            planned: dict[int, set[str]] = {}
+            items: list[dict] = []
+            left: list[dict] = []
+            skipped: list[dict] = []
+            required = 0
+            for index, asset_id in enumerate(asset_ids, 1):
+                if SearchHandler.keyword_cleanup_cancel.is_set():
+                    action.cancelled(
+                        f"{index - 1:,} of {total:,} photos checked, nothing written")
+                    worker._report_keyword_cleanup(
+                        "cancelled", "checking", "Stopped checking. Nothing was written.")
+                    return
+                relative = f"photo {asset_id}"
+                try:
+                    with SearchHandler.photo_file_lock:
+                        with worker.db() as con:
+                            relative = worker.get_active_asset(con, asset_id)["relative_path"]
+                            look = worker._look_for_garbled(con, asset_id)
+                        size = look["path"].stat().st_size
+                except Exception as exc:
+                    skipped.append({"path": relative, "error": str(exc)})
+                    action.failure(relative, str(exc))
+                else:
+                    if look["remove"]:
+                        required += size
+                        planned[asset_id] = set(look["remove"])
+                        items.append({"path": relative, "remove": [
+                            {"keyword": copy, "original": name}
+                            for copy, name in look["remove"].items()]})
+                    left.extend({
+                        "path": relative,
+                        "error": f"“{copy}” is also a tag or person that LensLedger "
+                                 "would write back",
+                    } for copy in look["left"])
+                action.progress(f"{index:,} of {total:,} photos checked")
+                worker._report_keyword_cleanup(
+                    "running", "checking", f"Checking photos… {index:,} of {total:,}",
+                    total=total, done=index)
+
+            count = sum(len(copies) for copies in planned.values())
+            found = (f"{count:,} garbled keyword{'s' if count != 1 else ''} in "
+                     f"{len(planned):,} photo{'s' if len(planned) != 1 else ''}")
+            action.finish(f"{found} can be removed, nothing written")
+            report = {"total": total, "done": total, "items": items, "left": left,
+                      "skipped": skipped, "photos": len(planned), "keywords": count}
+            if not planned:
+                worker._report_keyword_cleanup(
+                    "complete", "checking",
+                    "No garbled keywords to remove in the photos checked.", **report)
+                return
+            # Every copy is kept, so there has to be room for all of them.
+            space = metadata_backups.space_check(metadata_backup_root(), required)
+            keep_days, max_bytes = backup_retention_settings()
+            message = f"Found {found}. Nothing has been written yet."
+            if not space["ok"]:
+                message = (
+                    f"Found {found}. Not enough disk space for the safety copies — "
+                    f"{metadata_backups.human_bytes(space['shortfall_bytes'])} short. Nothing "
+                    "has been written. Clear old safety copies on the Scan your photos page, "
+                    "or free up space, then check again.")
+            with SearchHandler.keyword_cleanup_lock:
+                SearchHandler.keyword_cleanup_plan = {
+                    "library": str(worker.db_path), "photos": planned,
+                    "required_bytes": required, "left": left, "skipped": skipped,
+                }
+            worker._report_keyword_cleanup(
+                "ready", "checking", message, **report,
+                space_ok=bool(space["ok"]),
+                required_human=metadata_backups.human_bytes(required),
+                free_human=metadata_backups.human_bytes(space["free_bytes"]),
+                keep_days=keep_days,
+                limit_human=metadata_backups.human_bytes(max_bytes) if max_bytes else "",
+                over_limit=bool(max_bytes and required > max_bytes))
+
+        worker._start_keyword_cleanup_thread(check, action, "checking")
+        self.send_json({"ok": True, "state": "running", "total": total}, 202)
+
+    def garbled_keywords_remove(self, _body):
+        """Remove what the last check listed, and nothing else."""
+        worker = self._keyword_cleanup_worker()
+        with SearchHandler.keyword_cleanup_lock:
+            self._refuse_second_keyword_cleanup()
+            plan = SearchHandler.keyword_cleanup_plan
+            if not plan or plan["library"] != str(self.db_path):
+                raise ValueError('Click "Check photos" first, so there is a current list '
+                                 "to remove.")
+            space = metadata_backups.space_check(metadata_backup_root(), plan["required_bytes"])
+            if not space["ok"]:
+                raise ValueError(
+                    "Not enough disk space for the safety copies — "
+                    f"{metadata_backups.human_bytes(space['shortfall_bytes'])} short.")
+            total = len(plan["photos"])
+            SearchHandler.keyword_cleanup_cancel.clear()
+            SearchHandler.keyword_cleanup_plan = None
+            SearchHandler.keyword_cleanup_job = {
+                "state": "running", "phase": "removing", "total": total, "done": 0,
+                "message": f"Removing garbled keywords from {total:,} photos…",
+                "library": str(self.db_path),
+            }
+        action = Action("Remove garbled keywords", f"{total:,} photos")
+
+        def remove():
+            cancel = SearchHandler.keyword_cleanup_cancel
+            changed = 0
+            removed = 0
+            done = 0
+            failed: list[dict] = []
+
+            def report(state: str, message: str) -> None:
+                worker._report_keyword_cleanup(
+                    state, "removing", message, total=total, done=done, photos=changed,
+                    keywords=removed, failed=list(failed), left=plan["left"],
+                    skipped=plan["skipped"])
+
+            for asset_id, listed in plan["photos"].items():
+                relative = f"photo {asset_id}"
+                while not cancel.is_set():
+                    with SearchHandler.photo_file_lock:
+                        # The same things the automatic writer waits for.
+                        pause = SearchHandler._auto_write_pause()
+                        if not pause:
+                            try:
+                                with worker.db() as con:
+                                    relative = worker.get_active_asset(
+                                        con, asset_id)["relative_path"]
+                                    count = worker._remove_garbled_from_photo(
+                                        con, asset_id, listed)
+                            except Exception as exc:
+                                reason = str(exc) or type(exc).__name__
+                                failed.append({"path": relative, "error": reason,
+                                               **explain_failure(reason, relative)})
+                                action.failure(relative, reason)
+                            else:
+                                if count:
+                                    changed += 1
+                                    removed += count
+                                    action.note(f"{relative} — removed {count:,}")
+                            done += 1
+                            break
+                    report("running", f"On hold while {pause}.")
+                    cancel.wait(1.0)
+                if cancel.is_set():
+                    break
+                report("running", f"Removing garbled keywords… {done:,} of {total:,} photos")
+
+            summary = (f"Removed {removed:,} garbled keyword{'s' if removed != 1 else ''} from "
+                       f"{changed:,} photo{'s' if changed != 1 else ''}.")
+            if failed:
+                summary += f" {len(failed):,} could not be changed."
+            stopped = done < total
+            if stopped:
+                summary = f"Stopped after {done:,} of {total:,} photos. {summary}"
+                action.cancelled(summary)
+            else:
+                action.finish(summary)
+            pruned = prune_metadata_backups()
+            if pruned["removed"]:
+                console_log(
+                    f"Photo safety copies: cleared {pruned['removed']:,} past the retention "
+                    f"limit, freeing {metadata_backups.human_bytes(pruned['freed_bytes'])}"
+                )
+            report("cancelled" if stopped else "complete", summary)
+
+        worker._start_keyword_cleanup_thread(remove, action, "removing")
+        self.send_json({"ok": True, "state": "running", "total": total}, 202)
+
+    @staticmethod
+    def _values_as_stored(value) -> list[str]:
+        """A field's values exactly as read, untrimmed."""
+        if value is None:
+            return []
+        return [str(item) for item in value] if isinstance(value, list) else [str(value)]
+
+    def _look_for_garbled(self, con, asset_id: int) -> dict:
+        """What the photo's keyword fields hold, and which values in them are
+        garbled copies. "remove" can be taken out; "left" would come straight
+        back with the next write. Raises when the photo cannot be rewritten."""
+        asset = self.get_active_asset(con, asset_id)
+        path = (self.library_root / Path(asset["relative_path"])).resolve()
+        path.relative_to(self.library_root)
+        if path.suffix.lower() not in PUBLISHABLE_EXTENSIONS:
+            raise ValueError("LensLedger does not write inside this type of file")
+        if not path.is_file():
+            raise ValueError("The file is no longer on disk")
+        if is_cloud_placeholder(path.stat(), path):
+            raise ValueError("The file is stored online only and is not on this computer")
+        if con.execute(
+                """SELECT 1 FROM metadata_publications
+                   WHERE asset_id=? AND completed_at IS NULL AND restored_at IS NULL""",
+                (asset_id,)).fetchone():
+            raise ValueError("An earlier write to this photo was cut off part way. "
+                             "Settle it on the Scan your photos page, then check again.")
+        values = _exiftool_values(path)
+        values.pop("SourceFile", None)
+        fields = {field: self._values_as_stored(values.get(field))
+                  for field in garbled_keywords.KEYWORD_FIELDS}
+        people = self._values_as_stored(values.get(garbled_keywords.PEOPLE_FIELD))
+        found = garbled_keywords.find_garbled(
+            [value for held in fields.values() for value in held], people)
+        returning = self._names_a_write_would_add(con, asset, people) if found else set()
+        remove: dict[str, str] = {}
+        left: dict[str, str] = {}
+        for copy, name in found.items():
+            (left if copy.strip().casefold() in returning else remove)[copy] = name
+        return {"asset": asset, "path": path, "values": values, "fields": fields,
+                "remove": remove, "left": left}
+
+    def _names_a_write_would_add(self, con, asset, file_people: list[str]) -> set[str]:
+        """Names the next write would put among the photo's keywords from
+        somewhere other than its keyword fields, casefolded."""
+        asset_id = int(asset["id"])
+        excluded = {row[0].casefold() for row in con.execute(
+            "SELECT tag FROM asset_tag_exclusions WHERE relative_path=?", (asset["relative_path"],)
+        )}
+        edits = self._name_edits(tag_queue.edits(con, asset_id))
+        names = [row[0] for row in con.execute(
+            """SELECT t.name FROM asset_tags at JOIN tags t ON t.id=at.tag_id
+               WHERE at.asset_id=?
+                     AND at.source NOT IN ('subject','embedded_xmp','embedded_people')
+               UNION SELECT p.name FROM asset_people ap JOIN people p ON p.id=ap.person_id
+               WHERE ap.asset_id=? AND ap.state='confirmed'""", (asset_id, asset_id))]
+        for person in file_people:
+            edit = edits.get(person.strip().casefold())
+            if edit is None or edit["person"]:
+                names.append(person.strip())
+        names += [edit["name"] for edit in edits.values() if edit["keyword"] or edit["person"]]
+        return {name.casefold() for name in names} - excluded
+
+    def _up_to_date_tags(self, con, asset, path: Path) -> dict | None:
+        """The tags the photo was last written with, when nothing is waiting to
+        be written into it; otherwise None."""
+        asset_id = int(asset["id"])
+        if (tag_queue.token_for(con, asset_id) or tag_queue.edits(con, asset_id)
+                or not self._may_be_current(asset, path)):
+            return None
+        data = self._gather_write_tags_data(con, asset_id, read_file=False)
+        # A sidecar-only record says nothing about what is inside the photo.
+        written = any(self._tags_already_written(
+            asset, self._write_tags_fingerprint(data, mode), path)
+            for mode in ("embedded", "both"))
+        return data if written else None
+
+    def _remove_garbled_from_photo(self, con, asset_id: int, listed: set[str]) -> int:
+        """Take the listed garbled keywords out of one photo. Returns how many
+        were still there to remove. The caller holds photo_file_lock."""
+        look = self._look_for_garbled(con, asset_id)
+        remove = {copy: name for copy, name in look["remove"].items() if copy in listed}
+        if not remove:
+            return 0
+        asset, path = look["asset"], look["path"]
+        stat = path.stat()
+        changed_outside = ((stat.st_size, stat.st_mtime_ns)
+                           != (asset["size_bytes"], asset["mtime_ns"]))
+        written = self._up_to_date_tags(con, asset, path)
+        taken = {field: [value for value in values if value in remove]
+                 for field, values in look["fields"].items()}
+        kept = {field: [value for value in values if value not in remove]
+                for field, values in look["fields"].items()}
+
+        timestamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        relative = Path(asset["relative_path"])
+        backup = (metadata_backup_root() / relative.parent / metadata_backups.backup_name(
+            relative.stem, "before-keyword-cleanup-", timestamp, relative.suffix)).resolve()
+        backup.relative_to(metadata_backup_root().resolve())
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        if not metadata_backups.space_check(metadata_backup_root(), stat.st_size)["ok"]:
+            raise ValueError("Not enough free space for a safety copy")
+        before_pixels = _pixel_hash(path)
+        shutil.copy2(path, backup)
+        if metadata_backups.file_digest(backup) != metadata_backups.file_digest(path):
+            backup.unlink(missing_ok=True)
+            raise ValueError("The safety backup could not be verified")
+        publication_id = int(con.execute(
+            """INSERT INTO metadata_publications
+               (asset_id,relative_path,backup_path,before_json,after_json,
+                operation,review_action_id,published_at,completed_at)
+               VALUES (?,?,?,?,?,?,?,?,NULL)""",
+            (asset_id, asset["relative_path"], str(backup), json.dumps(look["values"]),
+             json.dumps(kept), "keyword_cleanup", None, utc_now()),
+        ).lastrowid)
+        con.commit()
+
+        # "-F-=value" takes that one value out of a list and leaves the rest as
+        # they are stored, where rewriting the list would re-encode them.
+        arguments = [*EXIFTOOL_WRITE_OPTIONS]
+        for field, values in taken.items():
+            arguments.extend(f"-{field}-={value}" for value in dict.fromkeys(values))
+        try:
+            _run_exiftool_write(arguments, path)
+            if _pixel_hash(path) != before_pixels:
+                raise ValueError("Pixel verification failed")
+            after = _exiftool_values(path)
+            after.pop("SourceFile", None)
+            # Keyword fields must have lost exactly the listed values; people,
+            # caption, title and rating must be as they were.
+            for field in sorted({*look["values"], *after}):
+                expected = (kept[field] if field in kept
+                            else self._values_as_stored(look["values"].get(field)))
+                if self._values_as_stored(after.get(field)) != expected:
+                    raise ValueError(f"{field} did not read back as expected")
+        except Exception:
+            shutil.copy2(backup, path)
+            con.execute("DELETE FROM metadata_publications WHERE id=?", (publication_id,))
+            con.commit()
+            raise
+        con.execute("UPDATE metadata_publications SET completed_at=? WHERE id=?",
+                    (utc_now(), publication_id))
+        con.commit()
+
+        self._read_file_tags(con, asset_id, path)
+        stat = path.stat()
+        # A file something else changed since the last scan keeps no modification
+        # time here, so that the next scan still reads the rest of what changed.
+        con.execute(
+            """UPDATE assets SET size_bytes=?,mtime_ns=?,content_hash=?,metadata_scanned=1,
+               indexed_at=? WHERE id=?""",
+            (stat.st_size, 0 if changed_outside else stat.st_mtime_ns, content_hash(path),
+             utc_now(), asset_id),
+        )
+        con.executemany(
+            """DELETE FROM tags WHERE name=? COLLATE NOCASE
+               AND NOT EXISTS (SELECT 1 FROM asset_tags WHERE tag_id=tags.id)""",
+            [(copy.strip(),) for copy in remove])
+        # A photo stays recorded as written only if every field that lost a copy
+        # still holds the original; otherwise the next write fills it in.
+        complete = all(remove[value] in kept[field]
+                       for field, values in taken.items() for value in values)
+        if written is not None and complete:
+            gone = ({copy.strip().casefold() for copy in remove}
+                    - {value.strip().casefold() for values in kept.values() for value in values})
+            written["keywords"] = [name for name in written["keywords"]
+                                   if name.casefold() not in gone]
+            # Recorded as embedded only, so that a sidecar file still listing
+            # the copies is written again by the next run.
+            con.execute(
+                "UPDATE assets SET tags_written=? WHERE id=?",
+                (json.dumps({
+                    "fingerprint": self._write_tags_fingerprint(written, "embedded"),
+                    "size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "at": utc_now(),
+                }), asset_id))
+        rebuild_search_row(con, asset_id)
+        return len(remove)
 
     def trash_history(self):
         with self.db() as con:
@@ -8923,6 +9384,9 @@ class SearchHandler(BaseHTTPRequestHandler):
             tags_running = type(self).write_tags_job.get("state") == "running"
         if tags_running:
             raise ValueError("Tags are being written to the photos in this library. Wait for that to finish, or stop it, before opening another library")
+        if type(self).keyword_cleanup_job.get("state") == "running":
+            raise ValueError("Garbled keywords are being checked or removed in this library. "
+                             "Wait for that to finish, or stop it, before opening another library")
         root = Path(value).resolve()
         if not root.is_dir():
             raise ValueError("that photo library folder does not exist")
@@ -9573,6 +10037,8 @@ CANCELLABLE_JOBS = (
     ("meaning search", "semantic_lock", "semantic_job", "semantic_cancel", ("running",)),
     ("face detection", "face_scan_lock", "face_scan_job", "face_scan_cancel", ("running",)),
     ("writing tags", "write_tags_lock", "write_tags_job", "write_tags_cancel", ("running",)),
+    ("the garbled keyword cleanup", "keyword_cleanup_lock", "keyword_cleanup_job",
+     "keyword_cleanup_cancel", ("running",)),
     ("classifying photos", "classify_lock", "classify_job", "classify_cancel", ("running",)),
     ("run all scans", "scan_all_lock", "scan_all_job", "scan_all_cancel", ("running",)),
 )

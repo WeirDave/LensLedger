@@ -6,6 +6,12 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.59.0 — 2026-11-29
+
+- The **Publish photos** page gained a **Garbled keywords** card for the garbled copies of accented names and keywords that versions before 1.57.1 wrote into photos. It appeared only when the library database listed a photo that might hold one.
+- **Check photos** listed each keyword that could be removed beside the one that stayed, without writing anything. **Remove garbled keywords** removed the listed keywords after confirmation.
+- A keyword was removed only when it was an exact garbled copy of another keyword or person name in the same photo. Each changed photo was copied first and checked afterwards, and the copy was kept within the safety copy limits in Settings.
+
 ## 1.58.1 — 2026-11-29
 
 - **Preview & publish** no longer removed a title written by a camera or another program from a photo that had no subject in LensLedger.

@@ -416,6 +416,21 @@ Each photo is copied before it is written and checked afterwards, and the copy i
 
 Anything a particular file cannot carry is listed underneath with the reason, with a **Repair** button beside a damaged JPEG that can be repaired. A JPEG too damaged to rewrite gets a sidecar file instead and is named as having done so. A photo whose file type is set to get neither embedded tags nor a sidecar is listed as skipped.
 
+### Garbled keywords
+
+LensLedger versions before 1.57.1 could add garbled copies of accented names and keywords to photos, such as `ZoÃ« Quill` beside `Zoë Quill`, with further copies on later writes. When the database lists a photo that may hold one, the **Publish photos** page shows a **Garbled keywords** card.
+
+1. Click **Check photos**. LensLedger reads those photos and lists each keyword it can remove beside the one that stays. Nothing is written.
+2. Click **Remove garbled keywords** and confirm. Only the listed keywords are removed. **Stop** ends after the current photo.
+
+- A keyword counts as garbled only when it is an exact garbled copy of another keyword or person name in the same photo. A garbled keyword whose original is not in the photo is left, and so is one that differs in capital letters or spelling, or that an older version cut short.
+- Only the keyword fields change. Captions, titles, ratings, the list of people in the photo, and tags typed in LensLedger are not touched.
+- A garbled keyword that is also a tag or person in LensLedger, or one of the photo's listed people, is left and named under **left in place**, because the next write would put it back.
+- Each photo is copied first and checked afterwards. If the picture or anything other than the listed keywords has changed, the copy is put back and the photo is reported.
+- These copies are kept within the safety copy limits in Settings, whether or not **Keep safety copies after writing tags** is on. **Restore last publish** on the photo's page puts a photo back until LensLedger next writes to it.
+- The list comes from the database, so run a scan first if other programs have changed photos. Missing and online-only photos are listed as skipped.
+- Removing waits while the photo folder is being scanned and while **Write outstanding tags** is running.
+
 ### Activity log
 
 Below the buttons, the **Publish photos** page has an **Activity log** window that shows what LensLedger is doing as it happens — the same lines the terminal window prints. Starting **Classify photos** or **Write outstanding tags** shows each step, each photo it could not handle, and how the run ended. **Copy** copies the lines and **Clear** empties the window; neither affects the log file. The lines include real photo paths, so remove them before sharing a copy or a screenshot.

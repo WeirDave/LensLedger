@@ -395,4 +395,149 @@ if ($('writeAllTags')) {
   }).catch(() => {});
 }
 
+// Garbled copies of accented names, left by versions before 1.57.1. The card
+// appears only when the database lists a photo that may hold one.
+let garbledPoll = null;
+let garbledJob = null;
+
+function counted(n, word) {
+  return n.toLocaleString() + ' ' + word + (n === 1 ? '' : 's');
+}
+
+function garbledList(items) {
+  if (!items || !items.length) return null;
+  const box = document.createElement('div');
+  box.className = 'write-tags-group write-tags-partial';
+  const heading = document.createElement('h4');
+  heading.textContent = 'To be removed, from ' + photoCount(items.length);
+  const removals = item => item.remove.map(
+    r => 'remove “' + r.keyword + '”, keep “' + r.original + '”').join('; ');
+  box.append(heading, copyButton('Copy list',
+    () => items.map(item => item.path + ' — ' + removals(item)).join('\n')));
+  const list = document.createElement('ul');
+  list.className = 'garbled-list';
+  list.tabIndex = 0;
+  items.forEach(item => {
+    const row = document.createElement('li');
+    const name = document.createElement('strong');
+    name.textContent = item.path;
+    const what = document.createElement('span');
+    what.textContent = ' — ' + removals(item);
+    row.append(name, what);
+    list.append(row);
+  });
+  box.append(list);
+  return box;
+}
+
+function renderGarbledJob(job) {
+  garbledJob = job;
+  const idle = job.state === 'idle';
+  const running = job.state === 'running';
+  const status = $('garbledStatus');
+  status.hidden = idle;
+  status.textContent = job.message || '';
+  $('checkGarbled').disabled = running;
+  $('cancelGarbled').hidden = !running;
+  $('removeGarbled').hidden = job.state !== 'ready';
+  $('removeGarbled').disabled = !job.space_ok;
+  const working = running && job.total;
+  $('garbledBarWrap').hidden = !working;
+  if (working) {
+    $('garbledBar').style.width =
+      Math.min(100, Math.round(((job.done || 0) / job.total) * 100)) + '%';
+  }
+  const left = job.left || [];
+  const groups = [
+    garbledList(job.items),
+    fileReport('{n} photos could not be changed', 'write-tags-failed', job.failed,
+      'Check the photos again to remove its garbled keywords.'),
+    fileReport(counted(left.length, 'keyword') + ' left in place', 'write-tags-skipped', left),
+    fileReport('{n} photos skipped', 'write-tags-skipped', job.skipped),
+  ].filter(Boolean);
+  $('garbledReport').hidden = !groups.length;
+  $('garbledReport').replaceChildren(...groups);
+}
+
+async function loadGarbled() {
+  const job = await fetch('/api/garbled-keywords/status?count=1').then(r => r.json());
+  const summary = $('garbledSummary');
+  summary.hidden = !job.candidates;
+  summary.textContent = 'The library database lists ' + photoCount(job.candidates || 0)
+    + ' that may hold garbled keywords.';
+  // Once on the page the card stays, so the result of a run can be read.
+  if (job.candidates || job.state === 'running') $('garbledSection').hidden = false;
+  return job;
+}
+
+async function pollGarbled() {
+  try {
+    const job = await fetch('/api/garbled-keywords/status').then(r => r.json());
+    if (job.state === 'running') {
+      renderGarbledJob(job);
+    } else {
+      clearInterval(garbledPoll);
+      garbledPoll = null;
+      renderGarbledJob(job);
+      await loadGarbled();
+    }
+  } catch {}
+}
+
+function startGarbledPoll() {
+  if (!garbledPoll) garbledPoll = setInterval(pollGarbled, 1000);
+  pollGarbled();
+}
+
+async function startGarbled(path) {
+  $('checkGarbled').disabled = true;
+  $('removeGarbled').hidden = true;
+  const status = $('garbledStatus');
+  status.hidden = false;
+  status.textContent = 'Starting…';
+  $('garbledReport').hidden = true;
+  try {
+    await api(path, {});
+    startGarbledPoll();
+  } catch (e) {
+    status.textContent = 'Error: ' + e.message;
+    $('checkGarbled').disabled = false;
+  }
+}
+
+async function confirmRemoveGarbled() {
+  const job = garbledJob;
+  const lines = [
+    counted(job.keywords, 'garbled keyword') + ' will be removed from ' + photoCount(job.photos)
+      + '. Only the keywords listed are removed, and each photo is checked afterwards.',
+    'Each photo is copied first. The copies need about ' + job.required_human + ' (free space: '
+      + job.free_human + ') and are kept within the safety copy limits in Settings.'
+      + ' Until LensLedger next writes to a photo, “Restore last publish” on its page puts it back.',
+  ];
+  if (job.over_limit) {
+    lines.push('The copies need more than the ' + job.limit_human + ' limit, so the oldest of '
+      + 'them are removed when the run ends. To keep them all, raise the limit in Settings '
+      + 'first.');
+  }
+  const label = 'Remove garbled keywords';
+  if (await askConfirm(label + '?', lines, label)) {
+    await startGarbled('/api/garbled-keywords/remove');
+  }
+}
+
+if ($('garbledSection')) {
+  $('checkGarbled').onclick = () => startGarbled('/api/garbled-keywords/check');
+  $('removeGarbled').onclick = confirmRemoveGarbled;
+  $('cancelGarbled').onclick = async () => {
+    $('cancelGarbled').disabled = true;
+    try { await api('/api/garbled-keywords/cancel', {}); }
+    catch (e) { $('garbledStatus').textContent = 'Error: ' + e.message; }
+    $('cancelGarbled').disabled = false;
+  };
+  loadGarbled().then(job => {
+    if (job.state === 'running') startGarbledPoll();
+    else if (job.state === 'ready') renderGarbledJob(job);
+  }).catch(() => {});
+}
+
 loadPending();
