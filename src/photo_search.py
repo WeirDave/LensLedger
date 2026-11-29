@@ -79,6 +79,7 @@ from metadata_reader import pixel_hash as _pixel_hash, read_embedded_metadata
 from video_frames import video_frame
 import metadata_backups
 import catalog_backups
+import file_moves
 import garbled_keywords
 import tag_queue
 from photo_index import (
@@ -88,6 +89,7 @@ from photo_index import (
     refresh_embedded_tags, relink_people_from_embedded_names, store_embedded_tags, ocr_assets,
     ocr_is_available, pending_scan_counts, rebuild_search_row, scan_library,
     set_source_tags, sync_person_tags, sync_rating_from_file, utc_now,
+    move_path_records, set_aside_binned_record,
 )
 from product import APP_NAME, APP_TAGLINE, APP_VERSION
 
@@ -973,6 +975,19 @@ def _take_due_backup(database) -> None:
         console_log(f"Database backup: saved {made.name}")
 
 
+def _settle_interrupted_moves(database) -> None:
+    """Undo moves to or from the Review Bin that were cut off part way."""
+    try:
+        # No move is in progress while this is held.
+        with SearchHandler.photo_file_lock:
+            report = file_moves.settle(database)
+    except (OSError, sqlite3.Error) as exc:
+        console_log(f"Review Bin: unfinished moves could not be checked — {exc}")
+        return
+    for line in report:
+        console_log(f"Review Bin: {line}")
+
+
 def _keep_backups_current(handler_class) -> None:
     """Looks every hour, so a LensLedger left running still gets daily copies."""
     while True:
@@ -984,6 +999,8 @@ def _run_library_scan_job(handler_class, root, database, started_at):
     """Run one location/library scan pass, updating handler_class.library_job as it goes."""
     console_log(f"Photo locations: scanning {root}")
     _take_due_backup(database)
+    # Before the scan: a photo missing from its place would be taken for deleted.
+    _settle_interrupted_moves(database)
     try:
         _lib_started_logged = False
         _lib_last_log_time = time.monotonic()
@@ -3430,6 +3447,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <li><strong>Delete</strong> &mdash; permanently remove a single photo</li>
 <li><strong>Empty trash</strong> &mdash; permanently delete all items</li>
 </ul>
+<p>A restored photo returns to its place in the library, even if the library folder has since moved. A new file saved where a trashed photo used to be is listed as a separate photo, and the trashed one can be restored once that place is free. If LensLedger closes while photos are moving, the unfinished moves are undone at the next start or scan.</p>
 <div class="back-to-top"><a href="#top">Back to top</a></div>
 </section>
 
@@ -9882,8 +9900,9 @@ class SearchHandler(BaseHTTPRequestHandler):
                 console_log("Move a photo to the Review Bin: moved out of the library — "
                             f"{asset['relative_path']}")
         except Exception:
-            _undo_file_moves(moves)
+            self._undo_noted_moves(moves)
             raise
+        self._moves_recorded(moves)
         self.send_json({"ok": True, "review_id": review_id})
 
     def _move_asset_to_review_bin(self, con, asset, moves):
@@ -9902,6 +9921,7 @@ class SearchHandler(BaseHTTPRequestHandler):
         review_id = con.execute("""INSERT INTO review_bin(asset_id,original_path,original_relative_path,review_path,moved_at)
             VALUES (?,?,?,?,?)""", (int(asset["id"]), str(source), asset["relative_path"], str(destination), utc_now())).lastrowid
         con.execute("UPDATE assets SET path=?,in_review_bin=1 WHERE id=?", (str(destination), int(asset["id"])))
+        file_moves.note(self.db_path, source, destination)
         shutil.move(str(source), str(destination))
         moves.append((source, destination))
         return review_id
@@ -9988,8 +10008,9 @@ class SearchHandler(BaseHTTPRequestHandler):
                     action.progress(f"{done_sets:,} sets done, {binned:,} copies moved")
                 remaining = max(0, sum(len(entry["extras"]) for entry in plan) - binned)
         except Exception:
-            _undo_file_moves(moves)
+            self._undo_noted_moves(moves)
             raise
+        self._moves_recorded(moves)
         action.finish(f"{binned:,} copies from {done_sets:,} sets moved to the Review Bin")
         self.send_json({
             "ok": True, "sets": done_sets, "binned": binned, "bytes": reclaimed,
@@ -10017,8 +10038,9 @@ class SearchHandler(BaseHTTPRequestHandler):
                     review_ids.append(review_id)
                     action.note(f"moved out of the library: {asset['relative_path']}")
         except Exception:
-            _undo_file_moves(moves)
+            self._undo_noted_moves(moves)
             raise
+        self._moves_recorded(moves)
         skipped = len(ids) - len(review_ids)
         summary = f"{len(review_ids):,} photos moved to the Review Bin"
         if skipped > 0:
@@ -10026,22 +10048,67 @@ class SearchHandler(BaseHTTPRequestHandler):
         action.finish(summary)
         self.send_json({"ok": True, "moved": len(review_ids), "review_ids": review_ids})
 
-    def _restore_review_item(self, con, review_id):
+    def _moves_recorded(self, moves) -> None:
+        """The catalog holds these moves now, so they need no further watching."""
+        file_moves.done(self.db_path, [destination for _source, destination in moves])
+
+    def _undo_noted_moves(self, moves) -> None:
+        _undo_file_moves(moves)
+        # One that could not be put back stays noted, to be tried again.
+        file_moves.done(self.db_path, [destination for _source, destination in moves
+                                       if not destination.exists()])
+
+    def _restore_review_item(self, con, review_id, moves):
         row = con.execute("SELECT * FROM review_bin WHERE id=? AND restored_at IS NULL", (review_id,)).fetchone()
         if not row: raise ValueError("review item is no longer available")
-        source = review_bin_file(row["review_path"]); destination = Path(row["original_path"]).resolve()
-        destination.relative_to(self.library_root)
+        source = review_bin_file(row["review_path"])
+        # By its place in the library, which still holds after the library moves.
+        relative = row["original_relative_path"]
+        destination = resolve_inside(self.library_root, relative)
         if not source.is_file() or destination.exists(): raise ValueError("cannot restore because the source is missing or destination exists")
-        destination.parent.mkdir(parents=True, exist_ok=True); shutil.move(str(source), str(destination))
-        con.execute("UPDATE assets SET path=?,in_review_bin=0 WHERE id=?", (str(destination), row["asset_id"]))
+        asset = con.execute("SELECT relative_path FROM assets WHERE id=?", (row["asset_id"],)).fetchone()
+        self._free_path_for(con, row["asset_id"], relative)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        file_moves.note(self.db_path, source, destination)
+        shutil.move(str(source), str(destination))
+        moves.append((source, destination))
+        folder = Path(relative).parent.as_posix()
+        con.execute(
+            "UPDATE assets SET path=?,relative_path=?,folder=?,filename=?,in_review_bin=0 WHERE id=?",
+            (str(destination), relative, folder, destination.name, row["asset_id"]))
+        if asset and asset["relative_path"] != relative:
+            move_path_records(con, asset["relative_path"], relative)
+        rebuild_search_row(con, row["asset_id"])
         con.execute("UPDATE review_bin SET restored_at=? WHERE id=?", (utc_now(), review_id))
         console_log("Restore from the Review Bin: put back — "
                     f"{row['original_relative_path']}")
 
+    def _free_path_for(self, con, asset_id: int, relative: str) -> None:
+        """Another record may still have the path of a photo coming back."""
+        other = con.execute("SELECT id, in_review_bin FROM assets WHERE relative_path=? AND id<>?",
+                            (relative, asset_id)).fetchone()
+        if not other:
+            return
+        if other["in_review_bin"]:
+            set_aside_binned_record(con, int(other["id"]), relative)
+        else:
+            # Its file is gone, or the restore would have been refused; the
+            # next scan would remove it.
+            delete_search_rows(con, [other["id"]])
+            con.execute("DELETE FROM assets WHERE id=?", (other["id"],))
+
     def restore_from_review_bin(self, body):
         review_id = int(body["review_id"])
-        with self.db() as con:
-            self._restore_review_item(con, review_id)
+        moves: list[tuple[Path, Path]] = []
+        try:
+            with self.db() as con:
+                # A scan waits until the record matches where the file now is.
+                con.execute("BEGIN IMMEDIATE")
+                self._restore_review_item(con, review_id, moves)
+        except Exception:
+            self._undo_noted_moves(moves)
+            raise
+        self._moves_recorded(moves)
         self.send_json({"ok": True})
 
     def restore_review_bin_batch(self, body):
@@ -10060,11 +10127,19 @@ class SearchHandler(BaseHTTPRequestHandler):
                 review_id = int(review_id)
                 row = con.execute("SELECT original_relative_path FROM review_bin WHERE id=?", (review_id,)).fetchone()
                 name = row["original_relative_path"] if row else str(review_id)
+                moves: list[tuple[Path, Path]] = []
                 try:
-                    self._restore_review_item(con, review_id)
+                    # Each photo is saved before the next is moved.
+                    con.execute("BEGIN IMMEDIATE")
+                    self._restore_review_item(con, review_id, moves)
+                    con.commit()
                     restored += 1
-                except (ValueError, OSError) as exc:
+                except (ValueError, OSError, sqlite3.Error) as exc:
+                    con.rollback()
+                    self._undo_noted_moves(moves)
                     failed.append({"review_id": review_id, "path": name, "error": str(exc)})
+                else:
+                    self._moves_recorded(moves)
         self.send_json({"ok": not failed, "restored": restored, "failed": failed})
 
     def delete_from_review_bin(self, body):
@@ -10081,13 +10156,19 @@ class SearchHandler(BaseHTTPRequestHandler):
             else:
                 console_log("Delete from the Review Bin: the file was already gone — "
                             f"{row['original_relative_path']}")
-            con.execute("DELETE FROM asset_tags WHERE asset_id=?", (row["asset_id"],))
-            con.execute("DELETE FROM asset_people WHERE asset_id=?", (row["asset_id"],))
-            con.execute("DELETE FROM face_embeddings WHERE asset_id=?", (row["asset_id"],))
-            delete_search_rows(con, [row["asset_id"]])
-            con.execute("DELETE FROM assets WHERE id=?", (row["asset_id"],))
+            if self._still_binned(con, row["asset_id"]):
+                con.execute("DELETE FROM asset_tags WHERE asset_id=?", (row["asset_id"],))
+                con.execute("DELETE FROM asset_people WHERE asset_id=?", (row["asset_id"],))
+                con.execute("DELETE FROM face_embeddings WHERE asset_id=?", (row["asset_id"],))
+                delete_search_rows(con, [row["asset_id"]])
+                con.execute("DELETE FROM assets WHERE id=?", (row["asset_id"],))
             con.execute("DELETE FROM review_bin WHERE id=?", (review_id,))
         self.send_json({"ok": True})
+
+    @staticmethod
+    def _still_binned(con, asset_id) -> bool:
+        return bool(con.execute("SELECT 1 FROM assets WHERE id=? AND in_review_bin=1",
+                                (asset_id,)).fetchone())
 
     def empty_review_bin(self):
         deleted = 0
@@ -10127,8 +10208,9 @@ class SearchHandler(BaseHTTPRequestHandler):
                         action.failure(row["original_relative_path"], "the file was already gone")
                     gone.append(row)
                     deleted += 1
-                asset_ids = [(row["asset_id"],) for row in gone]
-                delete_search_rows(con, [row["asset_id"] for row in gone])
+                binned = [row["asset_id"] for row in gone if self._still_binned(con, row["asset_id"])]
+                asset_ids = [(asset_id,) for asset_id in binned]
+                delete_search_rows(con, binned)
                 con.executemany("DELETE FROM asset_tags WHERE asset_id=?", asset_ids)
                 con.executemany("DELETE FROM asset_people WHERE asset_id=?", asset_ids)
                 con.executemany("DELETE FROM face_embeddings WHERE asset_id=?", asset_ids)
@@ -10404,6 +10486,7 @@ def main():
     associate_db_path(root, database)
     # Before anything opens it: a new version copies the catalog as the old one left it.
     _take_due_backup(database)
+    _settle_interrupted_moves(database)
     SearchHandler.root_given_at_launch = args.root is not None
     SearchHandler.current_library = (root, database); SearchHandler.csrf_token = secrets.token_urlsafe(32)
     server = LensLedgerHTTPServer(("localhost", args.port), SearchHandler); url = f"http://localhost:{args.port}/"

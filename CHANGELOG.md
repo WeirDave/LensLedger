@@ -6,6 +6,14 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.62.1 — 2026-11-29
+
+- A move to or from the Review Bin cut off by LensLedger closing was undone at the next start or scan, so the photo kept its record.
+- A new file saved at a trashed photo's old place was listed as a separate photo, and the trashed photo kept its tags, people and rating.
+- A photo moved back out of the Review Bin by hand was listed again with its record.
+- Trashed photos could be restored after their library had been relocated.
+- **Delete** and **Empty trash** removed records only for photos still in the Review Bin.
+
 ## 1.62.0 — 2026-11-29
 
 - The library database was backed up automatically once a day, before a new version first opened it, and before a scan removed 20 or more photos, an import or a restore.

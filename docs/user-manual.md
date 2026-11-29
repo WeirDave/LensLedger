@@ -479,6 +479,8 @@ Open the review bin from the hamburger menu (**Trash & restore**), available on 
 - **Delete** — permanently remove a single photo
 - **Empty trash** — permanently delete all items in the review bin
 
+A restored photo returns to its place in the library, even if the library folder has since moved. A new file saved where a trashed photo used to be is listed as a separate photo, and the trashed one can be restored once that place is free. If LensLedger closes while photos are moving, the unfinished moves are undone at the next start or scan.
+
 ---
 
 ## Batch Editing

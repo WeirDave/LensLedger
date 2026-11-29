@@ -1358,6 +1358,42 @@ def _remove_missing_assets(con: sqlite3.Connection, asset_ids: list[int]) -> int
     return len(gone)
 
 
+# Where a trashed photo's record goes when another file takes its old path.
+SET_ASIDE_PREFIX = ".review-bin/"
+# What is recorded about a photo under its path rather than its number.
+PATH_KEYED_TABLES = ("asset_annotations", "asset_tag_exclusions", "asset_ratings",
+                     "asset_rating_sync", "metadata_publications")
+
+
+def move_path_records(con: sqlite3.Connection, old: str, new: str) -> None:
+    for table in PATH_KEYED_TABLES:
+        con.execute(f"UPDATE OR REPLACE {table} SET relative_path=? WHERE relative_path=?", (new, old))
+
+
+def set_aside_binned_record(con: sqlite3.Connection, asset_id: int, relative_path: str) -> None:
+    """Free a trashed photo's old path for another file, keeping everything
+    recorded about the trashed one with it. Restoring puts the path back."""
+    aside = f"{SET_ASIDE_PREFIX}{asset_id}/{relative_path}"
+    con.execute("UPDATE assets SET relative_path=? WHERE id=?", (aside, asset_id))
+    move_path_records(con, relative_path, aside)
+
+
+def _release_binned_path(con: sqlite3.Connection, rel_text: str) -> None:
+    """The file at this path is about to be indexed, and a trashed photo's
+    record still has the path."""
+    row = con.execute("SELECT id, path FROM assets WHERE relative_path=? AND in_review_bin=1",
+                      (rel_text,)).fetchone()
+    if not row:
+        return
+    if Path(row[1]).is_file():
+        # The trashed photo is still in the Review Bin, so this is another file.
+        set_aside_binned_record(con, int(row[0]), rel_text)
+    else:
+        # It was moved back by hand: the record is this photo's again.
+        con.execute("UPDATE review_bin SET restored_at=? WHERE asset_id=? AND restored_at IS NULL",
+                    (utc_now(), int(row[0])))
+
+
 def _index_file(con: sqlite3.Connection, path: Path, rel: Path, stat: os.stat_result,
                 placeholder: bool, file_hash: str) -> bool:
     """Read a new or changed file and record it. False if it is no longer there."""
@@ -1377,6 +1413,7 @@ def _index_file(con: sqlite3.Connection, path: Path, rel: Path, stat: os.stat_re
         con.execute("BEGIN IMMEDIATE")
     if not path.is_file():
         return False
+    _release_binned_path(con, rel_text)
     con.execute(
         """
         INSERT INTO assets(path, relative_path, folder, filename, extension, media_type,
@@ -1611,6 +1648,9 @@ def scan_library(
         try:
             stat = path.stat()
             old = known.get(rel_text)
+            if old is not None and old["in_review_bin"]:
+                # A file at a trashed photo's path is not that record unchanged.
+                old = None
             placeholder = is_cloud_placeholder(stat, path)
             if placeholder:
                 counts["placeholders"] += 1
