@@ -1674,6 +1674,11 @@ def _run_face_crop_pass(database, encoder=None, should_cancel=None):
         action.failed(str(exc))
 
 
+def _semantic_batch_size() -> int:
+    """The "Meaning search batch" setting, kept within what the model can take."""
+    return max(1, min(64, int(get_setting("scan", "semantic_batch_size", default=16))))
+
+
 def _run_semantic_index_job(handler_class, database, batch_size, started_at, mode="new",
                             tag_new=False):
     """Run one meaning-search indexing pass, updating handler_class.semantic_job as it goes.
@@ -1989,7 +1994,8 @@ def _run_scan_all_job(handler_class, root, database, scan_all_started_at):
                     "total": 0, "indexed_this_pass": 0, "errors": 0, "started_at": utc_now(),
                 }
                 handler_class.semantic_cancel.clear()
-            _run_semantic_index_job(handler_class, database, 16, handler_class.semantic_job["started_at"])
+            _run_semantic_index_job(handler_class, database, _semantic_batch_size(),
+                                    handler_class.semantic_job["started_at"])
             check_step(handler_class.semantic_job, "meaning indexing failed")
             ran.append("meaning search")
 
@@ -2169,8 +2175,8 @@ def _run_automatic_scan(handler_class):
                 }
                 handler_class.semantic_cancel.clear()
             tagging_before = handler_class.classify_job
-            _run_semantic_index_job(handler_class, db, 16, handler_class.semantic_job["started_at"],
-                                    tag_new=True)
+            _run_semantic_index_job(handler_class, db, _semantic_batch_size(),
+                                    handler_class.semantic_job["started_at"], tag_new=True)
             if handler_class.semantic_job.get("state") == "complete":
                 ran.append("meaning search")
                 tagging = handler_class.classify_job
@@ -2873,10 +2879,10 @@ class SearchHandler(BaseHTTPRequestHandler):
         page = f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Set up {APP_NAME}</title><link rel="icon" href="/favicon.png?v={APP_VERSION}"><link rel="stylesheet" href="{asset_url('css/theme.css')}"><link rel="stylesheet" href="{asset_url('css/onboarding.css')}">
 <link rel="stylesheet" href="{asset_url('css/confirm-dialog.css')}"><script src="{asset_url('js/confirm-dialog.js')}"></script><script src="{asset_url('js/theme.js')}"></script></head><body {bootstrap_attr({"csrf": self.csrf_token})}><main class="shell"><header class="brand"><img src="/logo.png?v={APP_VERSION}" alt=""><div><h1>{APP_NAME}</h1><p>{APP_TAGLINE}</p></div><span class="version">v{APP_VERSION}</span><button type="button" class="theme-toggle" aria-label="Toggle theme"></button></header><section class="card">
-<div class="intro"><h2>Let’s find your photo library</h2><p>Choose a folder that contains photos or videos. LensLedger will build a private, searchable inventory without moving, renaming, uploading, or changing your files.</p><p class="data-location" id="dataLocationNote">Your photos stay exactly where they are. The searchable index is stored in a hidden <code>.LensLedger</code> folder inside your photo library by default, so the index travels with your photos.</p></div>
+<div class="intro"><h2>Let’s find your photo library</h2><p>Choose a folder that contains photos or videos. LensLedger builds a private, searchable inventory of it without moving, renaming, uploading, or changing your files. Names, tags and ratings you add later are saved into your photos; Settings can turn that off.</p><p class="data-location" id="dataLocationNote">Your photos stay exactly where they are. The searchable index is stored in a hidden <code>.LensLedger</code> folder inside your photo library by default, so the index travels with your photos.</p></div>
 <div class="steps"><div class="step"><strong>1 · Discover</strong><span>Record file locations, types, dates, and locally available metadata.</span></div><div class="step"><strong>2 · Review</strong><span>See exactly what was found, including cloud files that are not downloaded.</span></div><div class="step"><strong>3 · Enrich</strong><span>Add subjects, people, OCR, and approved metadata at your pace.</span></div></div>
 <section class="chooser"><h3>Choose your first library</h3><p>You can add and switch between more libraries later. Start with the folder that best represents one photo collection.</p><div class="suggestions" id="suggestions"></div><div class="path-row"><input id="libraryPath" aria-label="Photo library folder" placeholder="C:\\Users\\you\\Pictures"><button type="button" class="secondary" id="browse">Browse…</button></div><div class="db-location-row"><label for="dbLocation">Store the database in:</label><select id="dbLocation"><option value="library">Inside the photo library folder (default)</option><option value="appdata">Application data folder</option></select><span class="hint">The database is stored in a hidden <code>.LensLedger</code> folder inside your photo library, so the index travels with your photos.</span></div><div class="actions"><span class="privacy">🔒 The index stays on this computer. Cloud placeholders are counted without forcing a download.</span><span class="spacer"></span><button type="button" id="start">Build my library</button></div></section>
-<section class="progress-panel" id="progressPanel" aria-live="polite"><div class="progress-head"><div><h3 id="progressTitle">Building your library</h3><p id="progressMessage">Preparing scan…</p></div><span class="spacer"></span><button type="button" class="danger" id="cancel">Pause scan</button></div><div class="bar"><span></span></div><div class="metrics"><div class="metric"><strong id="scanned">0</strong><span>discovered</span></div><div class="metric"><strong id="changed">0</strong><span>indexed</span></div><div class="metric"><strong id="unchanged">0</strong><span>unchanged</span></div><div class="metric"><strong id="placeholders">0</strong><span>cloud-only</span></div><div class="metric"><strong id="errors">0</strong><span>errors</span></div></div><div class="complete-grid" id="completeGrid"></div><div class="next-step" id="nextStep"><p>Want LensLedger to also read visible text in your photos (signs, screenshots, receipts) so it's searchable? This runs in the background on your computer — it keeps going even if you move on or close this tab — and you can pause it any time from the "Scan your photos" page.</p><button type="button" class="secondary" id="startOcr">Scan for text now</button></div><div class="completion-actions"><button type="button" id="enterLibrary">Open my library</button></div></section>
+<section class="progress-panel" id="progressPanel" aria-live="polite"><div class="progress-head"><div><h3 id="progressTitle">Building your library</h3><p id="progressMessage">Preparing scan…</p></div><span class="spacer"></span><button type="button" class="danger" id="cancel">Pause scan</button></div><div class="bar"><span></span></div><div class="metrics"><div class="metric"><strong id="scanned">0</strong><span>discovered</span></div><div class="metric"><strong id="changed">0</strong><span>indexed</span></div><div class="metric"><strong id="unchanged">0</strong><span>unchanged</span></div><div class="metric"><strong id="placeholders">0</strong><span>cloud-only</span></div><div class="metric"><strong id="errors">0</strong><span>errors</span></div></div><div class="complete-grid" id="completeGrid"></div><div class="next-step" id="nextStep"><p>LensLedger can read visible text in your photos (signs, screenshots, receipts) so it is searchable. With folder watching on, which it is unless you turn it off, this starts by itself in the background; the button starts it now. You can pause it from the "Scan your photos" page.</p><button type="button" class="secondary" id="startOcr">Scan for text now</button></div><div class="completion-actions"><button type="button" id="enterLibrary">Open my library</button></div></section>
 </section></main><script src="{asset_url('js/onboarding.js')}" defer></script>
 </body></html>"""
         self.send_html(page)
@@ -3456,6 +3462,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <h2>11. Batch Editing</h2>
 <h3>Selecting photos</h3>
 <ul>
+<li>Click <strong>Select</strong>, beside <strong>Special views</strong> under the search box, then click photos to pick them. The button then reads <strong>Done</strong>, and ends it</li>
 <li><strong>Ctrl+click</strong> (or Cmd+click) a thumbnail to toggle its selection</li>
 <li><strong>Shift+click</strong> a thumbnail to select a range</li>
 </ul>
@@ -3463,6 +3470,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <h3>Batch actions</h3>
 <ul>
 <li><strong>Add tags</strong> &mdash; add the same tags to all selected photos</li>
+<li><strong>Add person</strong> &mdash; add one person to all selected photos, after a confirmation</li>
 <li><strong>Rate selected&hellip;</strong> &mdash; give all selected photos the same star rating, or clear it</li>
 <li><strong>Trash</strong> &mdash; move all selected photos to the review bin</li>
 <li><strong>Clear selection</strong> &mdash; deselect all</li>
@@ -4734,7 +4742,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <header role="banner"><div class="top"><button type="button" class="menu-toggle" id="menuToggle" aria-label="Open menu">☰</button><img src="/logo.png?v={APP_VERSION}" alt=""><div class="identity"><h1>{APP_NAME}</h1><div class="tagline">{APP_TAGLINE}</div></div><span class="summary">{html.escape(summary)} <span class="error-inline">{html.escape(error)}</span></span>{needs_tags_link}{keep_best_button}<button type="button" class="theme-toggle" aria-label="Toggle theme"></button><span class="version">v{APP_VERSION}</span></div>
 <form class="toolbar" id="viewerToolbar" role="search">{person_hidden}<input type="hidden" name="scope" id="scopePicker" value="{scope}">
 <div class="search-row"><label class="search-field"><span class="visually-hidden">Search</span><input type="search" name="q" value="{html.escape(query, quote=True)}" placeholder="{search_placeholder}" autocomplete="off"></label><button class="search-submit">Search</button>{filter_controls_html}</div>
-<div class="scope-row"><div class="scope-pills" role="radiogroup" aria-label="Search in">{scope_pills}</div><label class="view-field"><span class="visually-hidden">Special views</span><select id="viewPicker" aria-label="Special views">{special_view_options}</select></label>{year_field_html}<label class="sort-field">Sort<select name="sort" id="sortPicker">{sort_options}</select></label></div>
+<div class="scope-row"><div class="scope-pills" role="radiogroup" aria-label="Search in">{scope_pills}</div><label class="view-field"><span class="visually-hidden">Special views</span><select id="viewPicker" aria-label="Special views">{special_view_options}</select></label><button type="button" id="selectMode" class="select-mode" aria-pressed="false">Select</button>{year_field_html}<label class="sort-field">Sort<select name="sort" id="sortPicker">{sort_options}</select></label></div>
 {filter_panel_html}</form>{filter_chips_html}{folder_notice_html}</header>
 {nav_menu("people-directory" if gallery_mode else "home", str(self.library_root))}
 {people_gallery_html}{people_result_bar}<main class="viewer{viewer_hidden_class}"><section class="upper"><div class="stage" id="stage"><button type="button" class="secondary back-to-results" id="backToResults">← Back to results</button><div class="empty">{stage_empty_text}</div><button type="button" class="stage-nav" id="previousPhoto" aria-label="Previous photo"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4L6 10L12 16"/></svg></button><button type="button" class="stage-nav" id="nextPhoto" aria-label="Next photo"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4L14 10L8 16"/></svg></button><div class="zoom-controls" id="zoomControls"><span class="zoom-level" id="zoomLevel">100%</span><button type="button" class="zoom-reset" id="zoomReset">Reset zoom</button></div><button type="button" class="sidebar-toggle" id="sidebarToggle" aria-label="Show photo details" aria-expanded="false" aria-controls="sidebar">Details</button></div><aside class="sidebar" id="sidebar">
@@ -4749,7 +4757,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <details class="metadata-details" id="embeddedMetadata"><summary>Capture details</summary><p class="metadata-note">Read from the photo. Nothing here changes the file.</p><div class="metadata-readout" id="metadataReadout"></div></details>
 <div class="section" id="hiddenSection"><div class="section-title"><h2>Hidden tags</h2></div><p class="section-hint">Hidden for this photo only. Select a tag to bring it back.</p><div class="chips" id="hiddenTags"></div></div>
 <div class="publish-bar"><p class="publish-hint">{viewer_write_hint()}</p><div class="publish-actions"><button type="button" id="previewPublish">Preview &amp; publish</button><button type="button" class="secondary" id="restorePublish">Restore last publish</button></div><div class="status" id="status" role="status" aria-live="polite"></div></div>
-</aside></section><div class="sidebar-backdrop" id="sidebarBackdrop"></div><div class="filmstrip-wrap"><button type="button" class="film-arrow film-arrow-left" id="filmArrowLeft" aria-label="Scroll the filmstrip left" hidden>&#8249;</button><section class="filmstrip" id="filmstrip" aria-label="Photos"></section><button type="button" class="film-arrow film-arrow-right" id="filmArrowRight" aria-label="Scroll the filmstrip right" hidden>&#8250;</button></div></main><div class="batch-bar" id="batchBar"><span class="batch-count" id="batchCount">0 selected</span><input id="batchTagInput" aria-label="Tags to add to selected photos" placeholder="Add tags to selected"><button type="button" id="batchAddTags">Add tags</button><select id="batchRating" aria-label="Rate selected"><option value="">Rate selected…</option><option value="5">★★★★★</option><option value="4">★★★★</option><option value="3">★★★</option><option value="2">★★</option><option value="1">★</option><option value="0">Clear rating</option></select><button type="button" class="danger" id="batchTrash">Trash selected</button><button type="button" class="secondary" id="batchClear">Clear</button></div><div class="toast" id="toast" role="status" aria-live="polite"></div>
+</aside></section><div class="sidebar-backdrop" id="sidebarBackdrop"></div><div class="filmstrip-wrap"><button type="button" class="film-arrow film-arrow-left" id="filmArrowLeft" aria-label="Scroll the filmstrip left" hidden>&#8249;</button><section class="filmstrip" id="filmstrip" aria-label="Photos"></section><button type="button" class="film-arrow film-arrow-right" id="filmArrowRight" aria-label="Scroll the filmstrip right" hidden>&#8250;</button></div></main><div class="batch-bar" id="batchBar"><span class="batch-count" id="batchCount">0 selected</span><input id="batchTagInput" aria-label="Tags to add to selected photos" placeholder="Add tags to selected"><button type="button" id="batchAddTags">Add tags</button><input id="batchPersonInput" aria-label="Person to add to selected photos" placeholder="Add person to selected" list="batchPeople" autocomplete="off"><datalist id="batchPeople"></datalist><button type="button" id="batchAddPerson">Add person</button><select id="batchRating" aria-label="Rate selected"><option value="">Rate selected…</option><option value="5">★★★★★</option><option value="4">★★★★</option><option value="3">★★★</option><option value="2">★★</option><option value="1">★</option><option value="0">Clear rating</option></select><button type="button" class="danger" id="batchTrash">Trash selected</button><button type="button" class="secondary" id="batchClear">Clear</button></div><div class="toast" id="toast" role="status" aria-live="polite"></div>
 <div class="modal-backdrop" id="modalBackdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="modal-head"><h2 id="modalTitle"></h2><button type="button" class="modal-close" id="modalClose">Close</button></div><div id="modalBody"></div></section></div>
 <script src="{asset_url('js/person-picker.js')}" defer></script>
 <script src="{asset_url('js/release-changelog.js')}" defer></script>
@@ -4826,6 +4834,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <button type="button" class="primary-action" id="writeAllTags">Write outstanding tags</button>
 <button type="button" class="secondary" id="classifyPhotos">Classify photos</button>
 <button type="button" class="secondary" id="retagPhotos">Re-tag all photos</button>
+<button type="button" class="secondary" id="stopClassify" hidden>Stop</button>
 <button type="button" class="secondary" id="cancelWriteTags" hidden>Stop writing</button>
 </div>
 <div class="classify-status" id="classifyStatus" hidden></div>

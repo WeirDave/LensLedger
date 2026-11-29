@@ -94,7 +94,7 @@ The **Scan your photos** page is the dashboard for all scanning operations. Each
 
 Runs the scans below back to back — photo locations, then OCR, then meaning search, photo tagging and face detection (if set up) — so you don't have to start each one manually.
 
-Photo tagging gives each photo up to five labels for what it shows, such as deer, bridge or birthday cake, chosen from a built-in list of about 500 subjects, scenes and activities. Only labels that stand out for that photo are kept. The labels appear as **Auto tags** in the photo's details and are written into the photo by **Write outstanding tags**. On the **Publish photos** page, **Classify photos** tags photos that have no automatic tags yet, and **Re-tag all photos** replaces every photo's automatic tags.
+Photo tagging gives each photo up to five labels for what it shows, such as deer, bridge or birthday cake, chosen from a built-in list of about 500 subjects, scenes and activities. Only labels that stand out for that photo are kept. The labels appear as **Auto tags** in the photo's details and are written into the photo by **Write outstanding tags**. On the **Publish photos** page, **Classify photos** tags photos that have no automatic tags yet, and **Re-tag all photos** replaces every photo's automatic tags. **Stop**, beside them, ends either one.
 
 ### Photo locations (GPS)
 
@@ -489,6 +489,7 @@ You can select multiple photos and apply changes to all of them at once.
 
 ### Selecting photos
 
+- Click **Select**, beside **Special views** under the search box, then click photos to pick them. The button then reads **Done**, and ends it
 - **Ctrl+click** (or Cmd+click) a thumbnail to toggle its selection
 - **Shift+click** a thumbnail to select a range from the last clicked thumbnail
 
@@ -497,6 +498,7 @@ A batch bar appears at the bottom showing the selection count.
 ### Batch actions
 
 - **Add tags** — add the same tags to all selected photos
+- **Add person** — add one person to all selected photos, after a confirmation
 - **Rate selected…** — give all selected photos the same star rating, or clear it
 - **Trash** — move all selected photos to the review bin
 - **Clear selection** — deselect all

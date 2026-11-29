@@ -6,6 +6,14 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.63.0 — 2026-11-29
+
+- A **Select** button let photos be picked with ordinary clicks, and selected photos could be given a person with **Add person**.
+- A search with no results offered to clear the search and filters, or to search everything.
+- **Classify photos** and **Re-tag all photos** gained a **Stop** button.
+- The first-run screen filled in only a library chosen before and described which later changes are saved into photos.
+- The **Meaning search batch** setting took effect.
+
 ## 1.62.4 — 2026-11-29
 
 - A library folder that had been moved or renamed found the database inside it, photo paths were updated by the next scan, and **Relocate** worked for it.

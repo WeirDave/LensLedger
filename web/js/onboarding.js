@@ -38,7 +38,9 @@ async function loadOptions() {
   for (const item of data.suggestions || [])
     if (!seen.has(item.path.toLowerCase())) buttons.push(choice(item));
   $('suggestions').replaceChildren(...buttons);
-  if (!$('libraryPath').value && buttons.length) buttons[0].click();
+  // Only a library chosen before is filled in. A suggested folder is one
+  // press away, so that nothing is indexed that was not picked.
+  if (!$('libraryPath').value && (data.known || []).length) buttons[0].click();
 }
 
 function number(value) {
@@ -97,6 +99,7 @@ function showProgress(job) {
   }
   if (job.state === 'complete') {
     polling = false;
+    setTimeout(() => $('enterLibrary').scrollIntoView({ block: 'end', behavior: 'smooth' }), 100);
     $('progressPanel').classList.add('complete');
     $('progressTitle').textContent = 'Your library is ready';
     $('cancel').hidden = true;
@@ -146,6 +149,7 @@ async function startScan() {
   $('progressMessage').className = '';
   try {
     await api('/api/library/open', { path, db_location: dbLocation });
+    $('progressPanel').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     polling = true;
     poll();
   } catch (error) {

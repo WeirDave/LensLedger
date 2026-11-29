@@ -70,11 +70,14 @@ function runClassify(retag) {
   const setDisabled = value => buttons.forEach(b => { b.disabled = value; });
   return async () => {
     setDisabled(true);
+    const stop = $('stopClassify');
+    stop.disabled = false;
     const status = $('classifyStatus');
     status.hidden = false;
     status.textContent = 'Starting classification…';
     try {
       await api('/api/classify/start', {retag});
+      stop.hidden = false;
       const poll = setInterval(async () => {
         try {
           const r = await fetch('/api/classify/status');
@@ -83,6 +86,7 @@ function runClassify(retag) {
           if (s.state !== 'running') {
             clearInterval(poll);
             setDisabled(false);
+            stop.hidden = true;
           }
         } catch {}
       }, 1000);
@@ -92,6 +96,10 @@ function runClassify(retag) {
     }
   };
 }
+if ($('stopClassify')) $('stopClassify').onclick = async () => {
+  $('stopClassify').disabled = true;
+  try { await api('/api/classify/cancel', {}); } catch (e) { $('stopClassify').disabled = false; }
+};
 if ($('classifyPhotos')) $('classifyPhotos').onclick = runClassify(false);
 if ($('retagPhotos')) $('retagPhotos').onclick = runClassify(true);
 

@@ -556,7 +556,7 @@ $('pauseOcr').onclick = async () => {
 
 async function startSemantic(mode, button) {
   button.disabled = true;
-  try { await api('/api/semantic/start', { batch_size: 16, mode }); refresh(); }
+  try { await api('/api/semantic/start', { mode }); refresh(); }
   catch (error) { $('semanticMessage').textContent = error.message; button.disabled = false; }
 }
 $('startSemantic').onclick = () => startSemantic('new', $('startSemantic'));
