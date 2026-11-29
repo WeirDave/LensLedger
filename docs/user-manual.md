@@ -456,6 +456,7 @@ Writing a sidecar follows the same rules. LensLedger never writes over an `.xmp`
 - After writing, LensLedger checks the picture itself is unchanged, and puts the original back automatically if it is not
 - Photos stored online only are refused rather than half-written
 - Click **Restore last publish** to put a photo back. This is offered only while the safety copy still exists; automatic writing and **Write outstanding tags** remove their copies after checking each photo unless they are set to be kept — once copies are cleared, either by you or by the limits in Settings, that write can no longer be undone
+- If the photo has changed since LensLedger wrote it, **Restore last publish** asks first (**Restore anyway**) and saves the current version with the safety copies before replacing it. **Put back the originals** on **Scan your photos** saves the current version the same way
 
 ---
 

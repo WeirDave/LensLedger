@@ -888,6 +888,31 @@ def _run_exiftool_write(options: list[str], target: Path) -> subprocess.Complete
         shutil.rmtree(folder, ignore_errors=True)
 
 
+def _replace_file(target: Path, source: Path) -> None:
+    """Put a copy of `source` at `target` in one step, so the photo ends up as
+    one file or the other and never as part of each."""
+    handle, temporary = tempfile.mkstemp(dir=target.parent, prefix=".lensledger-", suffix=".restoring")
+    os.close(handle)
+    try:
+        shutil.copy2(source, temporary)
+        os.replace(temporary, target)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def _put_back_after_failed_write(path: Path, backup: Path, before: os.stat_result) -> None:
+    """Undo a write that failed. A file the write never changed, such as one
+    another program is holding, is left alone."""
+    try:
+        now = path.stat()
+    except FileNotFoundError:
+        pass
+    else:
+        if (now.st_size, now.st_mtime_ns) == (before.st_size, before.st_mtime_ns):
+            return
+    _replace_file(path, backup)
+
+
 def _decode_unmarked_iptc(value: object) -> object:
     """Read IPTC text from a file that does not declare a character set.
 
@@ -1460,11 +1485,41 @@ def backup_retention_settings() -> tuple[int | None, int | None]:
     )
 
 
+def unsettled_safety_copies(databases) -> list[str]:
+    """The safety copies of writes that never recorded finishing. Each may be
+    the only good copy of its photo until the person has chosen what to do."""
+    copies: list[str] = []
+    for database in databases:
+        database = Path(database)
+        if not database.is_file():
+            continue
+        try:
+            # Read only: another library's catalog is not to be touched.
+            con = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
+            try:
+                copies.extend(row[0] for row in con.execute(
+                    "SELECT backup_path FROM metadata_publications "
+                    "WHERE completed_at IS NULL AND restored_at IS NULL"))
+            finally:
+                con.close()
+        except sqlite3.Error:
+            continue
+    return copies
+
+
 def prune_metadata_backups() -> dict[str, object]:
     keep_days, max_bytes = backup_retention_settings()
     if keep_days is None and max_bytes is None:
         return {"removed": 0, "freed_bytes": 0}
-    return metadata_backups.prune(metadata_backup_root(), keep_days=keep_days, max_bytes=max_bytes)
+    # Safety copies of every library share one folder.
+    databases = {Path(SearchHandler.db_path)}
+    for library in load_all_known_libraries():
+        try:
+            databases.add(library_db_path(Path(str(library["path"]))))
+        except OSError:
+            continue
+    return metadata_backups.prune(metadata_backup_root(), keep_days=keep_days, max_bytes=max_bytes,
+                                  keep=unsettled_safety_copies(databases))
 
 
 def interrupted_publications(db_path) -> list[dict]:
@@ -3348,6 +3403,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <li>After writing, LensLedger checks the picture itself is unchanged and puts the original back automatically if it is not</li>
 <li>Photos stored online only are refused rather than half-written</li>
 <li><strong>Restore last publish</strong> puts a photo back. It is offered only while the safety copy still exists &mdash; once copies are cleared, that write can no longer be undone</li>
+<li>If the photo has changed since LensLedger wrote it, <strong>Restore last publish</strong> asks first (<strong>Restore anyway</strong>) and saves the current version with the safety copies before replacing it. <strong>Put back the originals</strong> on <strong>Scan your photos</strong> saves the current version the same way</li>
 </ul>
 <p>Both kinds of writing follow the choices in <a href="/settings#metadata-publishing">Settings</a>: a file type set to a sidecar file gets an <code>.xmp</code> file and the photo itself is not changed, and one set to neither is not written.</p>
 <div class="back-to-top"><a href="#top">Back to top</a></div>
@@ -4913,7 +4969,9 @@ class SearchHandler(BaseHTTPRequestHandler):
             "SELECT tag FROM asset_tag_exclusions WHERE relative_path=?", (asset["relative_path"],)
         )}
         name_edits = self._name_edits(tag_queue.edits(con, asset_id))
-        keywords = self._keywords_for_file(con, asset_id, excluded, name_edits)
+        # As in tag writing: "." from a library-root folder is not a keyword.
+        keywords = [name for name in self._keywords_for_file(con, asset_id, excluded, name_edits)
+                    if any(character.isalnum() for character in name)]
         subject = annotation["subject"] if annotation else ""
         people = self._people_for_file(con, asset_id, excluded, name_edits)
         before_fields = _exiftool_values(path)
@@ -5091,6 +5149,7 @@ class SearchHandler(BaseHTTPRequestHandler):
              json.dumps(after), "write_tags", None, utc_now()),
         ).lastrowid)
         con.commit()
+        before_write = path.stat()
 
         # One invocation, not a clear pass followed by an add pass: exiftool
         # applies arguments in order onto a single temporary file, so an
@@ -5122,7 +5181,7 @@ class SearchHandler(BaseHTTPRequestHandler):
             if _pixel_hash(path) != before_pixels:
                 raise ValueError(f"Pixel verification failed for {asset['filename']}")
         except Exception:
-            shutil.copy2(backup, path)
+            _put_back_after_failed_write(path, backup, before_write)
             con.execute("DELETE FROM metadata_publications WHERE id=?", (publication_id,))
             con.commit()
             raise
@@ -5137,8 +5196,8 @@ class SearchHandler(BaseHTTPRequestHandler):
 
         stat = path.stat()
         con.execute(
-            "UPDATE metadata_publications SET completed_at=? WHERE id=?",
-            (utc_now(), publication_id),
+            "UPDATE metadata_publications SET completed_at=?,written_digest=? WHERE id=?",
+            (utc_now(), metadata_backups.file_digest(path), publication_id),
         )
         # A file something else changed since the last scan keeps no modification
         # time here, so that the next scan still reads the rest of what changed.
@@ -5257,43 +5316,46 @@ class SearchHandler(BaseHTTPRequestHandler):
             backup.parent.mkdir(parents=True, exist_ok=True)
             before_pixels = _pixel_hash(path)
             shutil.copy2(path, backup)
-            if backup.stat().st_size != path.stat().st_size:
+            if metadata_backups.file_digest(backup) != metadata_backups.file_digest(path):
                 backup.unlink(missing_ok=True)
                 raise ValueError("The safety backup could not be verified")
             after = preview["summary"]
             text_fields = (self.EMBEDDED_CATEGORY_FIELDS["description"]
                            + self.EMBEDDED_CATEGORY_FIELDS["subject"])
+            # One invocation, with repeated "-F=value" replacing each list: an
+            # interrupted publish leaves the old values or the new, never neither.
             arguments = [
                 *EXIFTOOL_WRITE_OPTIONS,
                 *(f"-{field}={preview['after'][field]}"
                   for field in text_fields if field in preview["after"]),
-                "-XMP-dc:Subject=", "-IPTC:Keywords=", "-XMP-microsoft:LastKeywordXMP=",
-                "-XMP-iptcExt:PersonInImage=",
             ]
-            keyword_arguments = [*EXIFTOOL_WRITE_OPTIONS]
-            for keyword in after["keywords"]:
-                keyword_arguments.extend([
-                    f"-XMP-dc:Subject+={keyword}", f"-IPTC:Keywords+={keyword}",
-                    f"-XMP-microsoft:LastKeywordXMP+={keyword}",
-                ])
-            for person in after["people"]:
-                keyword_arguments.append(f"-XMP-iptcExt:PersonInImage+={person}")
+            for category in ("keywords", "people"):
+                for field in self.EMBEDDED_CATEGORY_FIELDS[category]:
+                    arguments.extend([f"-{field}={value}" for value in after[category]] or [f"-{field}="])
+            # Recorded before the photo is touched, so a write cut off part way
+            # is reported and its safety copy is known.
+            publication_id = int(con.execute(
+                """INSERT INTO metadata_publications
+                   (asset_id,relative_path,backup_path,before_json,after_json,published_at,completed_at)
+                   VALUES (?,?,?,?,?,?,NULL)""",
+                (asset_id, asset["relative_path"], str(backup), json.dumps(preview["before"]),
+                 json.dumps(preview["after"]), utc_now()),
+            ).lastrowid)
+            con.commit()
+            before_write = path.stat()
             try:
                 _run_exiftool_write(arguments, path)
-                if after["keywords"] or after["people"]:
-                    _run_exiftool_write(keyword_arguments, path)
                 if _pixel_hash(path) != before_pixels:
                     raise ValueError("Pixel verification failed")
             except Exception:
-                shutil.copy2(backup, path)
+                _put_back_after_failed_write(path, backup, before_write)
+                con.execute("DELETE FROM metadata_publications WHERE id=?", (publication_id,))
+                con.commit()
                 raise
             stat = path.stat()
             con.execute(
-                """INSERT INTO metadata_publications
-                   (asset_id,relative_path,backup_path,before_json,after_json,published_at,completed_at)
-                   VALUES (?,?,?,?,?,?,?)""",
-                (asset_id, asset["relative_path"], str(backup), json.dumps(preview["before"]),
-                 json.dumps(preview["after"]), utc_now(), utc_now()),
+                "UPDATE metadata_publications SET completed_at=?,written_digest=? WHERE id=?",
+                (utc_now(), metadata_backups.file_digest(path), publication_id),
             )
             con.execute(
                 "UPDATE assets SET size_bytes=?,mtime_ns=?,content_hash=?,metadata_scanned=1,indexed_at=? WHERE id=?",
@@ -5331,8 +5393,22 @@ class SearchHandler(BaseHTTPRequestHandler):
             ).fetchone()
             if not record:
                 raise ValueError("There is no published version to restore")
-            self._restore_from_safety_copy(con, asset, record)
-        self.send_json({"ok": True, "message": "The photo was restored from its safety backup"})
+            current = (self.library_root / Path(asset["relative_path"])).resolve()
+            current.relative_to(self.library_root)
+            if not body.get("confirm_changed") and self._would_lose_a_change(current, record):
+                reason = ("This photo has changed since LensLedger wrote it."
+                          if record["written_digest"] else
+                          "LensLedger cannot tell whether this photo has changed since it wrote it.")
+                return self.send_json({
+                    "ok": False, "changed": True,
+                    "message": f"{reason} Restoring replaces it with the copy made before that write. "
+                               "The photo as it is now is saved with the safety copies first.",
+                })
+            kept = self._restore_from_safety_copy(con, asset, record)
+        message = "The photo was restored from its safety backup"
+        if kept:
+            message += f". The version it replaced was saved as {kept}"
+        self.send_json({"ok": True, "message": message})
 
     def _restore_from_safety_copy(self, con, asset, record):
         source = (self.library_root / Path(asset["relative_path"])).resolve()
@@ -5341,7 +5417,8 @@ class SearchHandler(BaseHTTPRequestHandler):
         backup.relative_to(metadata_backup_root().resolve())
         if not backup.is_file():
             raise ValueError("The safety backup is missing")
-        shutil.copy2(backup, source)
+        kept = self._keep_before_restoring(source, record, Path(asset["relative_path"]))
+        _replace_file(source, backup)
         stat = source.stat()
         con.execute("UPDATE metadata_publications SET restored_at=? WHERE id=?", (utc_now(), record["id"]))
         con.execute(
@@ -5363,6 +5440,38 @@ class SearchHandler(BaseHTTPRequestHandler):
         rebuild_search_row(con, int(asset["id"]))
         # Putting the photo back is not followed by writing it again unasked.
         tag_queue.finished(con, int(asset["id"]))
+        return kept
+
+    @staticmethod
+    def _would_lose_a_change(source: Path, record) -> bool:
+        """Whether the photo is anything other than what LensLedger wrote, or
+        what restoring this safety copy would put there."""
+        if not source.is_file():
+            return False
+        digest = metadata_backups.file_digest(source)
+        if digest == record["written_digest"]:
+            return False
+        backup = Path(record["backup_path"])
+        return not backup.is_file() or digest != metadata_backups.file_digest(backup)
+
+    def _keep_before_restoring(self, source: Path, record, relative: Path) -> Path | None:
+        """Copy the photo a restore is about to replace, if it holds anything
+        that would otherwise be lost."""
+        if not self._would_lose_a_change(source, record):
+            return None
+        digest = metadata_backups.file_digest(source)
+        timestamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        kept = (metadata_backup_root() / relative.parent /
+                metadata_backups.backup_name(relative.stem, "before-restore-", timestamp, relative.suffix)).resolve()
+        kept.relative_to(metadata_backup_root().resolve())
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        if not metadata_backups.space_check(metadata_backup_root(), source.stat().st_size)["ok"]:
+            raise ValueError("There is not enough free space to save the photo before restoring over it")
+        shutil.copy2(source, kept)
+        if metadata_backups.file_digest(kept) != digest:
+            kept.unlink(missing_ok=True)
+            raise ValueError("The photo could not be saved before restoring over it")
+        return kept
 
     def settle_interrupted_writes(self, body):
         """The two answers to "N photos were being written when LensLedger
@@ -6776,6 +6885,7 @@ class SearchHandler(BaseHTTPRequestHandler):
         ).lastrowid)
         con.commit()
 
+        before_write = path.stat()
         # "-F-=value" takes that one value out of a list and leaves the rest as
         # they are stored, where rewriting the list would re-encode them.
         arguments = [*EXIFTOOL_WRITE_OPTIONS]
@@ -6795,12 +6905,12 @@ class SearchHandler(BaseHTTPRequestHandler):
                 if self._values_as_stored(after.get(field)) != expected:
                     raise ValueError(f"{field} did not read back as expected")
         except Exception:
-            shutil.copy2(backup, path)
+            _put_back_after_failed_write(path, backup, before_write)
             con.execute("DELETE FROM metadata_publications WHERE id=?", (publication_id,))
             con.commit()
             raise
-        con.execute("UPDATE metadata_publications SET completed_at=? WHERE id=?",
-                    (utc_now(), publication_id))
+        con.execute("UPDATE metadata_publications SET completed_at=?,written_digest=? WHERE id=?",
+                    (utc_now(), metadata_backups.file_digest(path), publication_id))
         con.commit()
 
         self._read_file_tags(con, asset_id, path)

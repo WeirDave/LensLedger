@@ -6,6 +6,14 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.61.3 — 2026-11-29
+
+- **Restore last publish** asked before replacing a photo that had changed since LensLedger wrote it. It and **Put back the originals** saved the replaced version with the safety copies.
+- **Preview & publish** wrote in one step and recorded the write first, so an interrupted publish no longer left a photo without its keywords and people.
+- **Preview & publish** no longer wrote `.` as a keyword for photos in the top folder of a library.
+- A write that failed without changing the photo no longer stayed listed as cut off part way.
+- The safety copy limits kept the copy of any write that had not finished.
+
 ## 1.61.2 — 2026-11-29
 
 - A scan that met a photo held open by another program no longer recorded it as having no keywords or people. The photo was left for the next scan, and a changed photo kept what was already known about it.

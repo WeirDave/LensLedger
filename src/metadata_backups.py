@@ -21,7 +21,7 @@ from pathlib import Path
 FREE_SPACE_MARGIN_BYTES = 2 * 1024 ** 3
 
 BACKUP_SUFFIXES = (".before-", ".before-people-", ".before-write-tags-", ".before-repair-",
-                   ".before-sidecar-removal-")
+                   ".before-sidecar-removal-", ".before-restore-")
 
 
 # NTFS and most other filesystems cap one path component at 255 characters.
@@ -125,19 +125,23 @@ def space_check(backup_root: Path, required_bytes: int) -> dict[str, object]:
 
 
 def prune(backup_root: Path, keep_days: int | None = None,
-          max_bytes: int | None = None) -> dict[str, object]:
+          max_bytes: int | None = None, keep=()) -> dict[str, object]:
     """Delete the oldest safety copies until they fit the retention budget.
 
     `keep_days` drops anything older than that many days. `max_bytes` then drops
     the oldest remaining copies until the total fits. Either may be None to skip
     that rule. Copies are only ever deleted here, never the photos themselves.
+    A copy named in `keep` is left alone and takes no part in the budget.
     """
     if not backup_root.is_dir():
         return {"removed": 0, "freed_bytes": 0}
+    kept = {os.path.normcase(os.path.abspath(path)) for path in keep}
 
     entries: list[tuple[float, int, Path]] = []
     for path in backup_root.rglob("*"):
         if not path.is_file() or not _is_backup(path):
+            continue
+        if os.path.normcase(os.path.abspath(path)) in kept:
             continue
         try:
             stat = path.stat()

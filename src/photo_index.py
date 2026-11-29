@@ -242,7 +242,8 @@ CREATE TABLE IF NOT EXISTS metadata_publications (
     review_action_id INTEGER,
     published_at TEXT NOT NULL,
     completed_at TEXT,
-    restored_at TEXT
+    restored_at TEXT,
+    written_digest TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS face_embeddings (
@@ -568,6 +569,10 @@ def _configure_connection(con: sqlite3.Connection) -> sqlite3.Connection:
         # have been rolled back; marking them complete avoids reporting every
         # historical write as interrupted.
         con.execute("UPDATE metadata_publications SET completed_at=published_at")
+    if "written_digest" not in publication_columns:
+        # The file as LensLedger left it, so that a restore can tell whether
+        # anything has changed the photo since.
+        con.execute("ALTER TABLE metadata_publications ADD COLUMN written_digest TEXT NOT NULL DEFAULT ''")
     if int(con.execute("PRAGMA user_version").fetchone()[0]) < 20:
         # Publishing people and single-photo publishes recorded their write
         # only after it had finished and been verified, but left completed_at
