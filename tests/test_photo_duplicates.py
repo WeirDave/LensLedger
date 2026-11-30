@@ -280,7 +280,8 @@ class KeepBestTests(unittest.TestCase):
             (self.copy, person),
         )
         self.con.execute("INSERT OR IGNORE INTO text_data(asset_id) VALUES (?)", (self.copy,))
-        self.con.execute("UPDATE text_data SET caption='A cake' WHERE asset_id=?", (self.copy,))
+        self.con.execute("UPDATE text_data SET caption='A cake', caption_state=1 WHERE asset_id=?",
+                         (self.copy,))
 
         merged = merge_into_keeper(self.con, self.original, [self.copy])
 
@@ -297,6 +298,9 @@ class KeepBestTests(unittest.TestCase):
             "confirmed")
         self.assertEqual(self.con.execute(
             "SELECT caption FROM text_data WHERE asset_id=?", (self.original,)).fetchone()[0], "A cake")
+        self.assertEqual(self.con.execute(
+            "SELECT caption_state FROM text_data WHERE asset_id=?", (self.original,)).fetchone()[0], 2,
+            "a copy's description is not forced over what the keeper's file holds")
         searchable = self.con.execute("SELECT tags FROM search_fts WHERE asset_id=?", (self.original,)).fetchone()[0]
         self.assertIn("Sample Person", searchable)
         self.assertEqual(self.con.execute(

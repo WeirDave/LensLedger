@@ -6,6 +6,12 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.69.0 — 2026-11-29
+
+- A description typed in the photo's side panel was saved when the box was left, and written into the photo a few seconds later like a tag.
+- Removing a description asked for confirmation and then took it out of the photo.
+- Search found saved descriptions.
+
 ## 1.68.1 — 2026-11-29
 
 - **View all photos here** on the **Photo map** listed only the photos at the selected marker; it had listed every photo from a far wider area.

@@ -359,16 +359,49 @@ const boxes = {publishDescription: {value: '', placeholder: ''}, publishNote: {t
 const $ = id => boxes[id];
 const currentLibrary = 'library';
 let currentDetail = null;
-const photo = (id, description = '') =>
-  ({id, filename: id + '.jpg', publishable: true, embedded_metadata: {description}});
+const photo = (id, description = '') => ({id, filename: id + '.jpg', publishable: true,
+  description, description_pending: false, auto_write: true});
+const document = {activeElement: null};
 const out = [];
 let saved = '';
 const renderDescription = (detail, text) => { saved = text };
+const sent = [], said = [];
+let refuse = false, confirmed = true, reloading = false;
+const api = async (url, body) => {
+  if (reloading) return undefined;
+  if (refuse) throw new Error('The catalog is busy');
+  sent.push([url, body.id, body.description]);
+  return {description: body.description.trim(), description_pending: true};
+};
+const setStatus = text => said.push(text);
+const askConfirm = async () => confirmed;
 const look = () => out.push([saved, boxes.publishDescription.value, boxes.publishNote.textContent !== '',
                              descriptionToPublish()]);
 eval(body + `
 const show = detail => { currentDetail = detail; showDescription(detail) };
 const type = text => { boxes.publishDescription.value = text; descriptionTyped() };
+if (process.argv[2] === 'save') { (async () => {
+  const run = async step => { sent.length = 0; said.length = 0; await step();
+    out.push({sent: [...sent], said: [...said], saved, box: boxes.publishDescription.value,
+              note: boxes.publishNote.textContent, drafts: Object.keys(descriptionDrafts()).length}) };
+  await run(async () => { show(photo(1)); type('A red kite'); await saveDescription() });
+  await run(async () => { await saveDescription() });
+  await run(async () => { type('A red kite'); await saveDescription() });
+  refuse = true;
+  await run(async () => { type('Two kites'); await saveDescription() });
+  refuse = false;
+  await run(async () => { show(photo(1, 'A red kite')); await saveDescription() });
+  await run(async () => { type('Three kites'); const going = saveDescription(); show(photo(2, 'Harbour')); await going });
+  await run(async () => { type('Harbour at dusk'); document.activeElement = boxes.publishDescription;
+                          await saveDescription(); document.activeElement = null });
+  confirmed = false;
+  await run(async () => { await removeDescription() });
+  confirmed = true;
+  await run(async () => { show(photo(2, 'Harbour')); await removeDescription() });
+  reloading = true;
+  await run(async () => { type('Four kites'); await saveDescription() });
+  console.log(JSON.stringify(out));
+})(); } else {
 show(photo(1)); type('A red kite'); look();
 show(photo(1)); look();
 show(photo(2, 'Harbour')); look();
@@ -377,23 +410,52 @@ show(photo(2, 'Harbour')); type(''); show(photo(2, 'Harbour')); look();
 type('Harbour'); show(photo(2, 'Harbour at dusk')); look();
 show(photo(1, 'A red kite')); look();
 show(photo(1, 'Changed elsewhere')); look();
-`);
 console.log(JSON.stringify(out));
+}
+`);
 """
 
-    def test_text_survives_the_panel_being_redrawn_until_it_is_in_the_photo(self):
-        done = subprocess.run(["node", "-e", self.SCRIPT, str(WEB_JS / "viewer.js")],
+    def run_box(self, *arguments):
+        done = subprocess.run(["node", "-e", self.SCRIPT, str(WEB_JS / "viewer.js"), *arguments],
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
-        # saved description, box, "not written yet" note, what publishing sends
-        self.assertEqual(json.loads(done.stdout), [
+        return json.loads(done.stdout)
+
+    def test_leaving_the_box_saves_the_text(self):
+        steps = self.run_box("save")
+        typed, again, same, refused, retried, moved, still_there, kept, removed, reloading = steps
+        self.assertEqual(typed["sent"], [["/api/description", 1, "A red kite"]])
+        self.assertEqual((typed["saved"], typed["box"], typed["drafts"]), ("A red kite", "", 0))
+        self.assertEqual(typed["said"], ["Description saved"])
+        self.assertIn("Waiting to be written", typed["note"])
+        self.assertEqual(again["sent"], [], "an empty box saves nothing")
+        self.assertEqual(same["sent"], [], "the text already saved is not saved again")
+        self.assertEqual(refused["said"], ["The catalog is busy"])
+        self.assertEqual((refused["box"], refused["drafts"]), ("Two kites", 1))
+        self.assertIn("Not saved yet", refused["note"])
+        self.assertEqual(retried["sent"], [["/api/description", 1, "Two kites"]])
+        self.assertEqual(retried["drafts"], 0)
+        self.assertEqual(moved["sent"], [["/api/description", 1, "Three kites"]])
+        self.assertEqual((moved["saved"], moved["box"], moved["drafts"]), ("Harbour", "", 0),
+                         "the next photo's panel is left as it is")
+        self.assertEqual((still_there["saved"], still_there["box"]),
+                         ("Harbour at dusk", "Harbour at dusk"), "typing is not taken from the box")
+        self.assertEqual(kept["sent"], [], "removing is confirmed first")
+        self.assertEqual(removed["sent"], [["/api/description", 2, ""]])
+        self.assertEqual((removed["saved"], removed["said"]), ("", ["Description removed"]))
+        self.assertEqual((reloading["drafts"], reloading["said"]), (removed["drafts"] + 1, []),
+                         "text is kept when the page reloads instead of saving")
+
+    def test_unsaved_text_survives_the_panel_being_redrawn(self):
+        # saved description, box, "not saved yet" note, what publishing sends
+        self.assertEqual(self.run_box(), [
             ["", "A red kite", True, "A red kite"],            # typed
             ["", "A red kite", True, "A red kite"],            # redrawn after a tag or subject change
             ["Harbour", "", False, "Harbour"],                 # another photo shows its own
             ["", "A red kite", True, "A red kite"],            # and coming back finds the text
             ["Harbour", "", False, "Harbour"],                 # an emptied box removes nothing
             ["Harbour at dusk", "", False, "Harbour at dusk"], # typing the photo's own text keeps nothing
-            ["A red kite", "", False, "A red kite"],           # the photo now holds it
+            ["A red kite", "", False, "A red kite"],           # it is now the saved one
             ["Changed elsewhere", "", False, "Changed elsewhere"],  # so the old text does not come back
         ])
 
@@ -403,16 +465,16 @@ console.log(JSON.stringify(out));
         self.assertIn("showDescription(d)", select)
         self.assertNotIn("publishDescription", select)
         self.assertIn("$('publishDescription').oninput=descriptionTyped", source)
+        self.assertIn("$('publishDescription').onblur=saveDescription", source)
         publish = source[source.index("async function previewPublish("):
                          source.index("async function restorePublished()")]
         self.assertLess(publish.index("api('/api/publish',"), publish.index("keepDescriptionDraft(shown,null)"))
-        self.assertIn("if(!removing)keepDescriptionDraft(shown,null)", publish)
 
-    def test_removing_the_description_goes_through_the_publish_preview(self):
+    def test_removing_the_description_asks_before_it_removes(self):
         source = script("viewer.js")
         start = source.index("function renderDescription(")
         body = source[start:source.index("\n", start)]
-        self.assertIn("previewPublish(true)", body)
+        self.assertIn("removeDescription()", body)
         self.assertNotIn("api(", body)
         self.assertNotIn("innerHTML", body)
 

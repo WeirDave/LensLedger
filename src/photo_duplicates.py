@@ -282,7 +282,8 @@ def merge_into_keeper(con: sqlite3.Connection, keeper_id: int, extra_ids: list[i
     subject if it has none, tags it lacks (including the tags its folder gave it), people confirmed on an extra and
     not on the keeper, a caption or note if it has none. The extras keep
     their own records, so restoring one from the Review Bin loses nothing."""
-    from photo_index import apply_asset_annotation, rebuild_search_row, sync_person_tags, utc_now
+    from photo_index import (DESCRIPTION_WRITTEN, apply_asset_annotation, rebuild_search_row,
+                             sync_person_tags, utc_now)
 
     keeper = con.execute("SELECT id, relative_path FROM assets WHERE id=?", (keeper_id,)).fetchone()
     merged = {"rating": 0, "subject": 0, "tags": 0, "people": 0, "text": 0}
@@ -356,14 +357,22 @@ def merge_into_keeper(con: sqlite3.Connection, keeper_id: int, extra_ids: list[i
                 )
                 merged["people"] += 1
 
-        theirs_text = con.execute("SELECT caption, notes FROM text_data WHERE asset_id=?", (extra_id,)).fetchone()
+        theirs_text = con.execute(
+            "SELECT caption, notes, caption_state FROM text_data WHERE asset_id=?", (extra_id,)).fetchone()
         if theirs_text and (str(theirs_text["caption"]).strip() or str(theirs_text["notes"]).strip()):
             con.execute("INSERT OR IGNORE INTO text_data(asset_id) VALUES (?)", (keeper_id,))
-            own_text = con.execute("SELECT caption, notes FROM text_data WHERE asset_id=?", (keeper_id,)).fetchone()
-            caption = str(own_text["caption"]).strip() or str(theirs_text["caption"])
+            own_text = con.execute(
+                "SELECT caption, notes, caption_state FROM text_data WHERE asset_id=?", (keeper_id,)).fetchone()
+            caption, state = own_text["caption"], own_text["caption_state"]
+            # A description removed from the keeper stays removed. One taken
+            # from an extra does not replace what the keeper's file already holds.
+            if not str(caption).strip() and not state and str(theirs_text["caption"]).strip():
+                caption = str(theirs_text["caption"])
+                state = DESCRIPTION_WRITTEN if theirs_text["caption_state"] else 0
             notes = str(own_text["notes"]).strip() or str(theirs_text["notes"])
             if caption != own_text["caption"] or notes != own_text["notes"]:
-                con.execute("UPDATE text_data SET caption=?, notes=? WHERE asset_id=?", (caption, notes, keeper_id))
+                con.execute("UPDATE text_data SET caption=?, notes=?, caption_state=? WHERE asset_id=?",
+                            (caption, notes, state, keeper_id))
                 merged["text"] += 1
 
     apply_asset_annotation(con, keeper_id, keeper["relative_path"])

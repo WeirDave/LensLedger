@@ -79,6 +79,7 @@ class DailyCopies(CatalogBackupTestCase):
 class RestoringACopy(CatalogBackupTestCase):
     def test_restoring_puts_back_what_the_copy_held_and_keeps_what_it_replaced(self):
         self.add_person()
+        self.sql("UPDATE text_data SET caption='A quiet pier', caption_state=1")
         copy = self.json_response(self.post("/api/database/backup", {}))
         self.sql("DELETE FROM people")
         self.sql("INSERT INTO tag_write_queue(asset_id, token, due_at) SELECT id, 'x', 0 FROM assets")
@@ -89,6 +90,8 @@ class RestoringACopy(CatalogBackupTestCase):
 
         self.assertEqual(self.people(), ["Avery Sample"])
         self.assertEqual(self.sql("SELECT COUNT(*) FROM tag_write_queue"), [(0,)])
+        self.assertEqual(self.sql("SELECT caption, caption_state FROM text_data"),
+                         [("A quiet pier", 2)], "a copy put back forces nothing into a photo")
         self.assertIn("backed up as", done["message"])
         replaced = self.copies("restore")
         self.assertEqual(len(replaced), 1)

@@ -397,13 +397,13 @@ Publishing writes your subjects, people, tags, and descriptions back into the ph
 3. Review the before/after comparison showing exactly what will change
 4. Click **Publish** to write the metadata
 
-The title comes from the photo's subject and the caption from the **Description** box. A photo with no subject keeps a title that a camera or another program put in it. A description the photo holds is shown above the **Description** box. **Edit** copies it into the box to change it, and its × removes it from the photo after the same preview. A caption from another program that is not shown there stays.
+The title comes from the photo's subject and the caption from the **Description** box. A photo with no subject keeps a title that a camera or another program put in it. The current description is shown above the **Description** box. **Edit** copies it into the box to change it, and its × removes it after a confirmation. A caption from another program that is not shown there stays unless a description is saved in its place.
 
-Text typed in the **Description** box reaches the photo only through **Preview & publish**. An empty box leaves the photo's description as it is. Until then the browser keeps the text, and a note under the box says it is not written yet. It is still there after a tag, subject or person change, after moving to another photo, and after reloading the page.
+Text typed in the **Description** box is saved when you click outside the box. With automatic writing on, it is then written into the photo like a tag, replacing the description the photo had. With it off, the description stays in LensLedger until **Preview & publish** or **Write outstanding tags** writes it. A saved description is found by search. An empty box leaves the description as it is. Text that has not been saved, for example after the page was closed while still typing, is kept by the browser, and a note under the box says so.
 
 ### Automatic writing
 
-With **Write changes to photos automatically** on under **Settings > Metadata publishing**, which it is unless you turn it off, a change you make is written into the photo a few seconds after the last change to it: naming a face, adding or confirming a person, People review and its undo, renaming or merging people, adding, hiding or showing a tag, the subject, star ratings, and keeping the best of a set of duplicates. Labels from photo tagging, text found in pictures and folder tags picked up by a scan wait for **Write outstanding tags**, as do changes made while the setting was off or before it existed.
+With **Write changes to photos automatically** on under **Settings > Metadata publishing**, which it is unless you turn it off, a change you make is written into the photo a few seconds after the last change to it: naming a face, adding or confirming a person, People review and its undo, renaming or merging people, adding, hiding or showing a tag, the subject, the description, star ratings, and keeping the best of a set of duplicates. Labels from photo tagging, text found in pictures and folder tags picked up by a scan wait for **Write outstanding tags**, as do changes made while the setting was off or before it existed.
 
 - Changes are saved at once and photos are written one at a time in the background, so naming many faces does not hold up the page. Anything still waiting is written the next time LensLedger runs.
 - Writing waits while the photo folder is being scanned and while **Write outstanding tags** is running. It carries on during text recognition, meaning search and face detection.
@@ -414,11 +414,11 @@ With **Write changes to photos automatically** on under **Settings > Metadata pu
 
 ### Write outstanding tags
 
-The **Publish photos** page has one **Write outstanding tags** button. It writes everything LensLedger holds — auto-classified tags, typed tags, confirmed people, the subject, any text found in the picture, and star ratings — into every photo that has changed since it was last written. People who have been named but not yet written are listed under **Names waiting to be written**, and their photos are written first.
+The **Publish photos** page has one **Write outstanding tags** button. It writes everything LensLedger holds — auto-classified tags, typed tags, confirmed people, the subject, the description or any text found in the picture, and star ratings — into every photo that has changed since it was last written. People who have been named but not yet written are listed under **Names waiting to be written**, and their photos are written first.
 
 The button first checks which photos need writing. The check works from LensLedger's database without opening the photos, and **Stop checking** ends it. LensLedger then shows how many photos need writing and how many are already up to date, and writes nothing until the run is confirmed. If there is not enough room for the safety copies it says how short it is. The run shows progress and can be stopped with **Stop writing**; it stops between photos, so nothing is ever left half-written. A photo changed by another program since the last scan is read again before it is written, so tags added there are kept.
 
-A caption or title that a camera or another program put in a photo is not erased. Text found in a picture is written as the caption only when the photo has no other caption. A subject typed in LensLedger replaces the title.
+A caption or title that a camera or another program put in a photo is not erased. Text found in a picture is written as the caption only when the photo has no other caption and no description was saved or removed in LensLedger. A description or subject typed in LensLedger replaces the caption or title.
 
 Each photo is copied before it is written and checked afterwards, and the copy is removed once the photo passes, so only one copy takes up room at a time. A copy is kept when a write fails or some tags cannot be confirmed in the file. To keep every copy, turn on **Keep safety copies after writing tags** under **Settings > Metadata publishing**.
 

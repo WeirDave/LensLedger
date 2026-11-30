@@ -216,5 +216,8 @@ def replace_catalog(db_path: Path, source: Path) -> None:
             for table in ("tag_write_queue", "tag_write_edits"):
                 if table in tables:
                     con.execute(f"DELETE FROM {table}")
+            if any(row[1] == "caption_state"
+                   for row in con.execute("PRAGMA table_info(text_data)")):
+                con.execute("UPDATE text_data SET caption_state=2 WHERE caption_state=1")
     finally:
         con.close()

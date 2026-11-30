@@ -50,7 +50,11 @@ MEDIA_EXTENSIONS = {
 RAW_EXTENSIONS = {".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".raf"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".wmv", ".mpg", ".mpeg", ".mkv"}
 IMAGE_EXTENSIONS = MEDIA_EXTENSIONS - VIDEO_EXTENSIONS - RAW_EXTENSIONS
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 33
+# text_data.caption_state: whether the caption is a description saved in
+# LensLedger, and whether it has reached the photo. 0 is neither.
+DESCRIPTION_WAITING = 1
+DESCRIPTION_WRITTEN = 2
 # A database numbered below this has its search table rewritten when it is
 # opened. Versions before 29 let SQLite choose each row's rowid, which has to be
 # the photo's id so that one row can be found without reading the whole table.
@@ -189,7 +193,8 @@ CREATE TABLE IF NOT EXISTS text_data (
     ocr_scanned INTEGER NOT NULL DEFAULT 0,
     ocr_error TEXT NOT NULL DEFAULT '',
     caption TEXT NOT NULL DEFAULT '',
-    notes TEXT NOT NULL DEFAULT ''
+    notes TEXT NOT NULL DEFAULT '',
+    caption_state INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS folder_tags (
@@ -562,6 +567,8 @@ def _configure_connection(con: sqlite3.Connection) -> sqlite3.Connection:
         con.execute("UPDATE text_data SET ocr_scanned=1 WHERE ocr_text<>''")
     if "ocr_error" not in text_columns:
         con.execute("ALTER TABLE text_data ADD COLUMN ocr_error TEXT NOT NULL DEFAULT ''")
+    if "caption_state" not in text_columns:
+        con.execute("ALTER TABLE text_data ADD COLUMN caption_state INTEGER NOT NULL DEFAULT 0")
     if "content_hash" not in columns:
         con.execute("ALTER TABLE assets ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''")
     if "tags_scanned" not in columns:
@@ -1355,6 +1362,17 @@ def inferred_folder_tags(con: sqlite3.Connection, folder: str) -> list[str]:
     removed = {row[0].casefold() for row in con.execute(
         "SELECT tag FROM folder_tag_removals WHERE folder=?", (folder,))}
     return [name for name in infer_tags(folder) if name.casefold() not in removed]
+
+
+def save_description(con: sqlite3.Connection, asset_id: int, text: str, state: int) -> None:
+    """Keep a description chosen in LensLedger. An empty one means removed."""
+    con.execute(
+        """INSERT INTO text_data(asset_id,caption,caption_state) VALUES (?,?,?)
+           ON CONFLICT(asset_id) DO UPDATE SET
+               caption=excluded.caption,caption_state=excluded.caption_state""",
+        (asset_id, text, state),
+    )
+    rebuild_search_row(con, asset_id)
 
 
 def rebuild_search_row(con: sqlite3.Connection, asset_id: int) -> None:

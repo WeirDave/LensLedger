@@ -737,6 +737,164 @@ class PreviewAndPublishKeepsOtherText(AutoWriteTestCase):
         self.assertNotIn("XMP-dc:Description", preview["after"])
 
 
+class SavedDescriptions(AutoWriteTestCase):
+    """A description typed in the side panel is saved, then written like a tag."""
+
+    CAPTION = CaptionsAndTitlesFromElsewhere.CAPTION
+    CAPTION_FIELDS = PreviewAndPublishKeepsOtherText.CAPTION_FIELDS
+    text_in_file = PreviewAndPublishKeepsOtherText.text_in_file
+    publish = PreviewAndPublishKeepsOtherText.publish
+    run_write_outstanding_tags = PeopleReviewUndo.run_write_outstanding_tags
+    wait_for_job = PeopleReviewUndo.wait_for_job
+
+    def describe(self, text, asset_id=None):
+        return self.send("/api/description", id=asset_id or self.asset_id, description=text)
+
+    def panel(self, asset_id=None):
+        detail = self.json_response(self.get(f"/api/asset?id={asset_id or self.asset_id}"))
+        return detail["description"], detail["description_pending"]
+
+    def saved(self):
+        return self.sql("SELECT caption, caption_state FROM text_data WHERE asset_id=?",
+                        self.asset_id)
+
+    def test_it_is_saved_at_once_and_written_a_little_later(self):
+        answer = self.describe("  A quiet pier\r\nat dusk  ")
+
+        self.assertEqual(answer["description"], "A quiet pier\nat dusk")
+        self.assertEqual(self.panel(), ("A quiet pier\nat dusk", True))
+        self.assertEqual(len(self.queue()), 1)
+
+        self.write_queued()
+
+        self.assertEqual(self.text_in_file(self.CAPTION_FIELDS), ["A quiet pier\nat dusk"] * 3)
+        self.assertEqual(self.panel(), ("A quiet pier\nat dusk", False))
+        self.assertEqual(self.saved(), [("A quiet pier\nat dusk", 2)])
+
+    def test_search_finds_it_straight_away(self):
+        self.describe("A xylophone on the pier")
+
+        self.assertEqual(self.sql(
+            "SELECT asset_id FROM search_fts WHERE search_fts MATCH 'xylophone'"), [(self.asset_id,)])
+
+    def test_it_replaces_another_programs_caption_and_text_found_in_the_picture(self):
+        self.put_in_file(*(f"-{field}={self.CAPTION}" for field in self.CAPTION_FIELDS))
+        self.scan()
+        self.sql("INSERT OR REPLACE INTO text_data(asset_id,ocr_text) VALUES (?,'PLATFORM 4')",
+                 self.asset_id)
+
+        self.describe("A quiet pier")
+        self.write_queued()
+
+        self.assertEqual(self.text_in_file(self.CAPTION_FIELDS), ["A quiet pier"] * 3)
+
+    def test_a_caption_changed_elsewhere_afterwards_is_kept(self):
+        self.describe("A quiet pier")
+        self.write_queued()
+        self.put_in_file(*(f"-{field}={self.CAPTION}" for field in self.CAPTION_FIELDS))
+        self.scan()
+
+        self.send("/api/tag/add", id=self.asset_id, tag="harbour")
+        self.write_queued()
+
+        self.assertEqual(self.text_in_file(self.CAPTION_FIELDS), [self.CAPTION] * 3)
+        self.assertEqual(self.panel(), (self.CAPTION, False))
+
+    def test_removing_it_takes_it_out_and_found_text_does_not_stand_in(self):
+        self.sql("INSERT OR REPLACE INTO text_data(asset_id,ocr_text) VALUES (?,'PLATFORM 4')",
+                 self.asset_id)
+        self.describe("A quiet pier")
+        self.write_queued()
+
+        self.describe("")
+        self.write_queued()
+        self.send("/api/tag/add", id=self.asset_id, tag="harbour")
+        self.write_queued()
+
+        self.assertEqual(self.text_in_file(self.CAPTION_FIELDS), [None] * 3)
+        self.assertEqual(self.panel(), ("", False))
+
+    def test_a_failed_write_leaves_it_waiting(self):
+        self.describe("A quiet pier")
+        with self.failing_write("not a valid photo"):
+            self.handler.auto_write_step(now=time.time() + 60)
+
+        self.assertEqual(self.saved(), [("A quiet pier", 1)])
+        self.assertEqual(self.panel(), ("A quiet pier", True))
+
+    def test_one_saved_while_the_photo_is_being_written_is_written_next(self):
+        self.describe("First wording")
+        real = self.photo_search._run_exiftool_write
+
+        def change_midway(*arguments):
+            result = real(*arguments)
+            if not later:
+                later.append(True)
+                self.sql("UPDATE text_data SET caption='Second wording' WHERE asset_id=?",
+                         self.asset_id)
+                self.sql("UPDATE tag_write_queue SET token='newer'")
+            return result
+
+        later = []
+        with patch.object(self.photo_search, "_run_exiftool_write", side_effect=change_midway):
+            self.handler.auto_write_step(now=time.time() + 60)
+
+        self.assertEqual(self.saved(), [("Second wording", 1)])
+        self.write_queued()
+        self.assertEqual(self.text_in_file(self.CAPTION_FIELDS), ["Second wording"] * 3)
+
+    def test_with_the_setting_off_write_outstanding_tags_writes_it(self):
+        self.save_publish_settings(auto_write=False)
+        self.describe("A quiet pier")
+        self.assertEqual(self.queue(), [])
+        self.assertEqual(self.text_in_file(self.CAPTION_FIELDS), [None] * 3)
+
+        self.run_write_outstanding_tags()
+
+        self.assertEqual(self.text_in_file(self.CAPTION_FIELDS), ["A quiet pier"] * 3)
+        self.assertEqual(self.panel(), ("A quiet pier", False))
+
+    def test_with_the_setting_off_preview_and_publish_writes_it(self):
+        self.save_publish_settings(auto_write=False)
+        self.describe("A quiet pier")
+
+        self.publish("A quiet pier")
+
+        self.assertEqual(self.text_in_file(self.CAPTION_FIELDS), ["A quiet pier"] * 3)
+        self.assertEqual(self.saved(), [("A quiet pier", 2)])
+
+    def test_publishing_without_a_description_records_none(self):
+        self.publish("")
+
+        self.assertEqual(self.sql(
+            "SELECT caption_state FROM text_data WHERE asset_id=? AND caption_state<>0",
+            self.asset_id), [])
+
+    def test_restoring_the_safety_copy_takes_the_description_back_too(self):
+        self.save_publish_settings(keep_write_copies=True)
+        self.describe("A quiet pier")
+        self.write_queued()
+
+        self.send("/api/publish/restore", id=self.asset_id)
+
+        self.assertEqual(self.text_in_file(self.CAPTION_FIELDS), [None] * 3)
+        self.assertEqual(self.panel(), ("", False))
+        self.assertEqual(self.saved(), [("", 0)])
+
+    def test_a_sidecar_keeps_it_through_later_writes(self):
+        self.save_publish_settings(embed=False, sidecar_types={"jpeg": True})
+        self.describe("A quiet pier")
+        self.write_queued()
+        self.assertEqual(self.panel(), ("A quiet pier", False))
+
+        self.send("/api/tag/add", id=self.asset_id, tag="harbour")
+        self.write_queued()
+
+        sidecar = self.photo.with_suffix(".xmp").read_text(encoding="utf-8")
+        self.assertIn("A quiet pier", sidecar)
+        self.assertEqual(self.panel(), ("A quiet pier", False))
+
+
 class WaitingAndFailing(AutoWriteTestCase):
     def add_person(self):
         self.send("/api/person/add", id=self.asset_id, name="Orla Brightwater")

@@ -92,6 +92,7 @@ from photo_index import (
     ocr_is_available, pending_scan_counts, rebuild_search_row, scan_library,
     set_source_tags, sync_person_tags, sync_rating_from_file, utc_now,
     move_path_records, set_aside_binned_record,
+    DESCRIPTION_WAITING, DESCRIPTION_WRITTEN, save_description,
 )
 from product import APP_NAME, APP_TAGLINE, APP_VERSION
 
@@ -193,8 +194,7 @@ def _not_queued_sql() -> str:
 
 def viewer_write_hint() -> str:
     if auto_write_enabled():
-        return ("Changes are written into the photo a few seconds after you make them. "
-                "Preview &amp; publish also writes the description.")
+        return "Changes are written into the photo a few seconds after you make them."
     return "Changes stay in LensLedger until you publish them to the photo."
 
 
@@ -214,6 +214,10 @@ def publish_intro() -> str:
             "outstanding tags</strong> puts them into your photos, so other apps (Lightroom, Google "
             "Photos, etc.) can read them. Automatic writing is off; it can be turned on in "
             '<a href="/settings#metadata-publishing">Settings</a>.')
+
+
+def _clean_description(value) -> str:
+    return str(value).replace("\r\n", "\n").replace("\r", "\n").strip()[:2000].strip()
 
 
 def write_plan(suffix: str, write_mode: str = "", settings: dict | None = None) -> tuple[bool, bool]:
@@ -1202,6 +1206,7 @@ ACTION_LABELS = {
     "/api/review-bin/delete": "Delete from the Review Bin",
     "/api/review-bin/empty": "Empty the Review Bin",
     "/api/subject": "Set a photo's subject",
+    "/api/description": "Set a photo's description",
     "/api/rating": "Rate photos",
     "/api/tag/add": "Add a tag",
     "/api/tag/add-batch": "Add tags in bulk",
@@ -2707,6 +2712,8 @@ class SearchHandler(BaseHTTPRequestHandler):
     def _answer_post(self, route: str, body: dict):
         if route == "/api/subject":
             return self.update_subject(body)
+        if route == "/api/description":
+            return self.update_description(body)
         if route == "/api/rating":
             return self.set_rating(body)
         if route == "/api/tag/add":
@@ -3439,10 +3446,10 @@ class SearchHandler(BaseHTTPRequestHandler):
 <li>Review the before/after comparison</li>
 <li>Click <strong>Publish</strong> to write the metadata</li>
 </ol>
-<p>The title comes from the photo&rsquo;s subject and the caption from the <strong>Description</strong> box. A photo with no subject keeps a title that a camera or another program put in it. A description the photo holds is shown above the <strong>Description</strong> box. <strong>Edit</strong> copies it into the box to change it, and its &times; removes it from the photo after the same preview. A caption from another program that is not shown there stays.</p>
-<p>Text typed in the <strong>Description</strong> box reaches the photo only through <strong>Preview &amp; publish</strong>. An empty box leaves the photo&rsquo;s description as it is. Until then the browser keeps the text, and a note under the box says it is not written yet. It is still there after a tag, subject or person change, after moving to another photo, and after reloading the page.</p>
+<p>The title comes from the photo&rsquo;s subject and the caption from the <strong>Description</strong> box. A photo with no subject keeps a title that a camera or another program put in it. The current description is shown above the <strong>Description</strong> box. <strong>Edit</strong> copies it into the box to change it, and its &times; removes it after a confirmation. A caption from another program that is not shown there stays unless a description is saved in its place.</p>
+<p>Text typed in the <strong>Description</strong> box is saved when you click outside the box. With automatic writing on, it is then written into the photo like a tag, replacing the description the photo had. With it off, the description stays in LensLedger until <strong>Preview &amp; publish</strong> or <strong>Write outstanding tags</strong> writes it. A saved description is found by search. An empty box leaves the description as it is. Text that has not been saved, for example after the page was closed while still typing, is kept by the browser, and a note under the box says so.</p>
 <h3>Automatic writing</h3>
-<p>With <a href="/settings#metadata-publishing">Write changes to photos automatically</a> on, which it is unless you turn it off, a change you make is written into the photo a few seconds after the last change to it: naming a face, adding or confirming a person, People review and its undo, renaming or merging people, adding, hiding or showing a tag, the subject, star ratings, and keeping the best of a set of duplicates. Labels from photo tagging, text found in pictures and folder tags picked up by a scan wait for <strong>Write outstanding tags</strong>, as do changes made while the setting was off or before it existed.</p>
+<p>With <a href="/settings#metadata-publishing">Write changes to photos automatically</a> on, which it is unless you turn it off, a change you make is written into the photo a few seconds after the last change to it: naming a face, adding or confirming a person, People review and its undo, renaming or merging people, adding, hiding or showing a tag, the subject, the description, star ratings, and keeping the best of a set of duplicates. Labels from photo tagging, text found in pictures and folder tags picked up by a scan wait for <strong>Write outstanding tags</strong>, as do changes made while the setting was off or before it existed.</p>
 <ul>
 <li>Changes are saved at once and photos are written one at a time in the background, so naming many faces does not hold up the page. Anything still waiting is written the next time LensLedger runs.</li>
 <li>Writing waits while the photo folder is being scanned and while <strong>Write outstanding tags</strong> is running. It carries on during text recognition, meaning search and face detection.</li>
@@ -3452,9 +3459,9 @@ class SearchHandler(BaseHTTPRequestHandler):
 <li><strong>Undo</strong> in People review writes the corrected names. A name the write took out of the photo is put back.</li>
 </ul>
 <h3>Write outstanding tags</h3>
-<p>The <a href="/publish">Publish photos</a> page has one <strong>Write outstanding tags</strong> button. It writes everything LensLedger holds &mdash; auto-classified tags, typed tags, confirmed people, the subject, any text found in the picture, and star ratings &mdash; into every photo that has changed since it was last written. People who have been named but not yet written are listed under <strong>Names waiting to be written</strong>, and their photos are written first.</p>
+<p>The <a href="/publish">Publish photos</a> page has one <strong>Write outstanding tags</strong> button. It writes everything LensLedger holds &mdash; auto-classified tags, typed tags, confirmed people, the subject, the description or any text found in the picture, and star ratings &mdash; into every photo that has changed since it was last written. People who have been named but not yet written are listed under <strong>Names waiting to be written</strong>, and their photos are written first.</p>
 <p>The button first checks which photos need writing. The check works from LensLedger&rsquo;s database without opening the photos, and <strong>Stop checking</strong> ends it. LensLedger then shows how many photos need writing and how many are already up to date, and writes nothing until the run is confirmed. If there is not enough room for the safety copies it says how short it is. The run shows progress and <strong>Stop writing</strong> stops it between photos, so nothing is left half-written. A photo changed by another program since the last scan is read again before it is written, so tags added there are kept.</p>
-<p>A caption or title that a camera or another program put in a photo is not erased. Text found in a picture is written as the caption only when the photo has no other caption. A subject typed in LensLedger replaces the title.</p>
+<p>A caption or title that a camera or another program put in a photo is not erased. Text found in a picture is written as the caption only when the photo has no other caption and no description was saved or removed in LensLedger. A description or subject typed in LensLedger replaces the caption or title.</p>
 <p>Anything a file cannot carry is listed underneath with the reason, with a <strong>Repair</strong> button beside a damaged JPEG that can be repaired. A file that cannot hold embedded tags at all gets a sidecar file beside it instead and is named as having done so.</p>
 <h3>Garbled keywords</h3>
 <p>LensLedger versions before 1.57.1 could add garbled copies of accented names and keywords to photos, such as <code>Zo&Atilde;&laquo; Quill</code> beside <code>Zo&euml; Quill</code>, with further copies on later writes. When the database lists a photo that may hold one, the <a href="/publish">Publish photos</a> page shows a <strong>Garbled keywords</strong> card.</p>
@@ -4822,7 +4829,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <div class="section"><div class="section-title"><h2>Photo tags</h2></div><p class="section-hint">Published as Keywords. Separate several with commas.</p><div class="chips show-empty" id="imageTags"></div><div class="row row-spaced"><input id="newTag" aria-label="Tags to add" placeholder="Formula 1, race car, Honda, McLaren"><button id="addTag">Add tags</button></div></div>
 <div class="section"><div class="section-title"><h2>People in this photo</h2></div><p class="section-hint">Confirmed people are searchable and published as People Shown.</p><div class="chips show-empty" id="confirmedPeople"></div><div id="suggestionLabel" class="suggestion-label">Face recognition suggestions — confirm or reject</div><div class="chips" id="suggestedPeople"></div><div class="row row-spaced"><div id="personPickerContainer"></div></div></div>
 <div class="section"><div class="section-title"><h2>Event / folder tags</h2></div><p class="section-hint">Shared by every photo in this folder, and published as Keywords. Separate several with commas.</p><div class="chips show-empty" id="contextTags"></div><div class="row row-spaced"><input id="newFolderTag" aria-label="Folder tags to add" placeholder="Beach trip, Birthday"><button id="addFolderTag">Add to folder</button></div></div>
-<div class="section description-section"><div class="section-title"><h2>Description</h2></div><p class="section-hint">Published with the photo. Describe what is actually in it.</p><div class="chips show-empty" id="descriptionChip"></div><textarea id="publishDescription" aria-label="Photo description" placeholder="Describe what is actually in this photo"></textarea><p class="publish-note" id="publishNote"></p></div>
+<div class="section description-section"><div class="section-title"><h2>Description</h2></div><p class="section-hint">Saved when you click outside the box. Describe what is actually in the photo.</p><div class="chips show-empty" id="descriptionChip"></div><textarea id="publishDescription" aria-label="Photo description" placeholder="Describe what is actually in this photo"></textarea><p class="publish-note" id="publishNote"></p></div>
 <details class="metadata-details" id="embeddedMetadata"><summary>Capture details</summary><p class="metadata-note">Read from the photo. Nothing here changes the file.</p><div class="metadata-readout" id="metadataReadout"></div></details>
 <div class="section" id="hiddenSection"><div class="section-title"><h2>Hidden tags</h2></div><p class="section-hint">Hidden for this photo only. Select a tag to bring it back.</p><div class="chips" id="hiddenTags"></div></div>
 <div class="publish-bar"><p class="publish-hint">{viewer_write_hint()}</p><div class="publish-actions"><button type="button" id="previewPublish">Preview &amp; publish</button><button type="button" class="secondary" id="restorePublish">Restore last publish</button></div><div class="status" id="status" role="status" aria-live="polite"></div></div>
@@ -4897,7 +4904,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <p class="intro">{publish_intro()}</p>
 <section class="card" id="writeTagsSection">
 <h3>Write tags to photos</h3>
-<p>Writes names, tags, subjects, text found in pictures and star ratings to every photo that has changed since it was last written. Photos with newly named people go first. A caption or title already in a photo is not erased. Choose whether tags go inside the photo files or into sidecar files in <a href="/settings#metadata-publishing">Settings</a>. Anything a file cannot carry is listed below the buttons.</p>
+<p>Writes names, tags, subjects, descriptions, text found in pictures and star ratings to every photo that has changed since it was last written. Photos with newly named people go first. A caption or title already in a photo is not erased. Choose whether tags go inside the photo files or into sidecar files in <a href="/settings#metadata-publishing">Settings</a>. Anything a file cannot carry is listed below the buttons.</p>
 <div class="publish-summary" id="publishSummary"><div class="loading-spinner"></div> Loading&hellip;</div>
 <div class="publish-actions">
 <button type="button" class="primary-action" id="writeAllTags">Write outstanding tags</button>
@@ -5063,6 +5070,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                     )
                 ]
                 publish_settings = load_settings().get("publish", {})
+                embedded_metadata = read_embedded_metadata(source_path)
                 return self.send_json({
                     "id": asset_id, "filename": asset["filename"], "folder": asset["folder"],
                     "capture_date": asset["capture_date"], "media_type": asset["media_type"],
@@ -5079,7 +5087,10 @@ class SearchHandler(BaseHTTPRequestHandler):
                     "people_alias_map": {row[0]: row[1] for row in con.execute(
                         "SELECT pa.alias, p.name FROM person_aliases pa JOIN people p ON p.id=pa.person_id"
                     )},
-                    "embedded_metadata": read_embedded_metadata(source_path),
+                    "embedded_metadata": embedded_metadata,
+                    **self._shown_description(
+                        con, asset_id, source_path, embedded_metadata["description"]),
+                    "auto_write": auto_write_enabled(),
                     "publishable": asset["media_type"] == "image" and source_path.suffix.lower() in PUBLISHABLE_EXTENSIONS,
                     # A database row is not enough: retention clears old safety
                     # copies, and offering to restore from one that has gone is
@@ -5093,6 +5104,20 @@ class SearchHandler(BaseHTTPRequestHandler):
                 })
         except (ValueError, sqlite3.Error) as exc:
             return self.send_json({"error": str(exc)}, 404)
+
+    @staticmethod
+    def _shown_description(con, asset_id: int, path: Path, in_file: str) -> dict:
+        """The description the side panel shows: the one saved in LensLedger
+        while it waits to be written, or where the photo is not given it;
+        otherwise the one the photo holds."""
+        row = con.execute(
+            "SELECT caption, caption_state FROM text_data WHERE asset_id=?", (asset_id,)
+        ).fetchone()
+        state = row["caption_state"] if row else 0
+        if state == DESCRIPTION_WAITING or (state and not write_plan(path.suffix)[0]):
+            return {"description": row["caption"],
+                    "description_pending": state == DESCRIPTION_WAITING}
+        return {"description": in_file, "description_pending": False}
 
     def _publication_values(self, con: sqlite3.Connection, asset_id: int, description: str):
         asset = self.get_active_asset(con, asset_id)
@@ -5239,10 +5264,10 @@ class SearchHandler(BaseHTTPRequestHandler):
         subject = data["subject"]
         rating = int(data.get("rating") or 0)
         # A caption or title something else put in the photo is not LensLedger's
-        # to remove. Text found in the picture never replaces one; a subject
-        # typed here does replace a title, because it was chosen.
+        # to remove. Text found in the picture never replaces one; a description
+        # or subject typed here does replace it, because it was chosen.
         relative_path = asset["relative_path"]
-        write_description = not self._holds_other_text(
+        write_description = data["description_pending"] or not self._holds_other_text(
             con, relative_path, before, "description", description)
         write_subject = bool(subject) or not self._holds_other_text(
             con, relative_path, before, "subject", "")
@@ -5346,12 +5371,25 @@ class SearchHandler(BaseHTTPRequestHandler):
         )
         store_embedded_tags(con, asset_id, keywords, people)
         rebuild_search_row(con, asset_id)
+        if all(item["category"] != "description" for item in written["not_written"]):
+            self._mark_description_written(con, asset_id, data)
         return {
             "backup": backup,
             "written": written["written"],
             "not_written": written["not_written"],
             "verified": written["read_back"] and not written["not_written"],
         }
+
+    @staticmethod
+    def _mark_description_written(con, asset_id: int, data: dict) -> None:
+        """The photo or its sidecar now holds this saved description. One saved
+        since the write began is still waiting."""
+        if data["description_pending"]:
+            con.execute(
+                """UPDATE text_data SET caption_state=?
+                   WHERE asset_id=? AND caption_state=? AND caption=?""",
+                (DESCRIPTION_WRITTEN, asset_id, DESCRIPTION_WAITING, data["description"]),
+            )
 
     def _verify_embedded_categories(self, path: Path, keywords, people, description, subject,
                                     rating: int = 0) -> dict:
@@ -5501,6 +5539,15 @@ class SearchHandler(BaseHTTPRequestHandler):
             )
             store_embedded_tags(con, asset_id, after["keywords"], after["people"])
             rebuild_search_row(con, asset_id)
+            # What was published is now the saved description, including a
+            # removal. A photo that had none and was given none records nothing.
+            removed = any(preview["before"].get(field)
+                          for field in self.EMBEDDED_CATEGORY_FIELDS["description"])
+            waiting = con.execute(
+                "SELECT 1 FROM text_data WHERE asset_id=? AND caption_state=?",
+                (asset_id, DESCRIPTION_WAITING)).fetchone()
+            if "XMP-dc:Description" in preview["after"] and (description or removed or waiting):
+                save_description(con, asset_id, _clean_description(description), DESCRIPTION_WRITTEN)
             # Names were written here, but not the rating, so a photo waiting
             # to be written stays waiting.
             tag_queue.edits_done(con, name_edits)
@@ -5569,6 +5616,16 @@ class SearchHandler(BaseHTTPRequestHandler):
             # Restored, but held by something else: left for the next scan or
             # write to read before anything relies on it.
             con.execute("UPDATE assets SET tags_scanned=0 WHERE id=?", (int(asset["id"]),))
+        # A description saved here and since written went back with the file.
+        wrote = json.loads(record["after_json"] or "{}")
+        if ("XMP-dc:Description" in wrote and con.execute(
+                "SELECT 1 FROM text_data WHERE asset_id=? AND caption_state=?",
+                (int(asset["id"]), DESCRIPTION_WRITTEN)).fetchone()):
+            text = _clean_description(read_embedded_metadata(source)["description"])
+            held = con.execute("SELECT caption FROM text_data WHERE asset_id=?",
+                               (int(asset["id"]),)).fetchone()["caption"]
+            if text != held:
+                save_description(con, int(asset["id"]), text, DESCRIPTION_WRITTEN if text else 0)
         # The names the photo was carrying went with the file it had before, so
         # they are waiting to be published again.
         con.execute(
@@ -5772,11 +5829,16 @@ class SearchHandler(BaseHTTPRequestHandler):
                 keywords.append(name); seen.add(name.casefold())
 
         text_row = con.execute(
-            "SELECT ocr_text, caption FROM text_data WHERE asset_id=?", (asset_id,)
+            "SELECT ocr_text, caption, caption_state FROM text_data WHERE asset_id=?", (asset_id,)
         ).fetchone()
         description = ""
+        description_state = text_row["caption_state"] if text_row else 0
         if text_row:
-            description = str(text_row["caption"] or text_row["ocr_text"] or "").strip()[:2000]
+            # Text found in the picture does not stand in for a description that
+            # was saved here, even an empty one.
+            text = text_row["caption"] if description_state else (
+                text_row["caption"] or text_row["ocr_text"])
+            description = _clean_description(text or "")
 
         annotation = con.execute(
             "SELECT subject FROM asset_annotations WHERE relative_path=?", (asset["relative_path"],)
@@ -5787,6 +5849,7 @@ class SearchHandler(BaseHTTPRequestHandler):
         return {
             "asset": asset, "path": path, "keywords": keywords,
             "people": people, "description": description, "subject": subject,
+            "description_pending": description_state == DESCRIPTION_WAITING,
             "rating": rating,
             "clear_rating": not rating and any(row["kind"] == "rating" for row in edits),
             "edit_ids": [row["id"] for row in edits],
@@ -5863,6 +5926,8 @@ class SearchHandler(BaseHTTPRequestHandler):
                 else:
                     result["wrote_sidecar"] = True
                     result["sidecar_path"] = str(sidecar_path)
+                    if not embed:
+                        self._mark_description_written(con, asset_id, data)
                     console_log(f"Write tags to one photo: sidecar written for {data['asset']['relative_path']}")
 
             if embed:
@@ -6052,7 +6117,8 @@ class SearchHandler(BaseHTTPRequestHandler):
                         OR EXISTS (SELECT 1 FROM tag_write_edits e WHERE e.asset_id = a.id)
                         OR EXISTS (SELECT 1 FROM asset_tags at WHERE at.asset_id = a.id AND at.source IN ('semantic_auto','folder_rule','asset_rule','subject','embedded_xmp','embedded_people'))
                         OR EXISTS (SELECT 1 FROM asset_people ap WHERE ap.asset_id = a.id AND ap.state = 'confirmed')
-                        OR EXISTS (SELECT 1 FROM text_data td WHERE td.asset_id = a.id AND td.ocr_text <> '')
+                        OR EXISTS (SELECT 1 FROM text_data td WHERE td.asset_id = a.id
+                                   AND (td.ocr_text <> '' OR td.caption_state = 1))
                         OR EXISTS (SELECT 1 FROM asset_ratings r WHERE r.relative_path = a.relative_path AND r.rating > 0))"""
             ).fetchall()]
 
@@ -6096,7 +6162,9 @@ class SearchHandler(BaseHTTPRequestHandler):
                 "embedded tags nor a sidecar file in Settings")}
         # Something still to be taken out of the file or put back means a write
         # whatever the last one recorded.
-        pending = bool(tag_queue.edits(con, asset_id))
+        pending = bool(tag_queue.edits(con, asset_id)) or bool(con.execute(
+            "SELECT 1 FROM text_data WHERE asset_id=? AND caption_state=?",
+            (asset_id, DESCRIPTION_WAITING)).fetchone())
         if data is None:
             if pending or not self._may_be_current(asset, path):
                 return {**plan, "action": "write", "embedded_current": False}
@@ -6489,6 +6557,9 @@ class SearchHandler(BaseHTTPRequestHandler):
                 # embedded only, so a later run tries the sidecar again.
                 sidecar_blocked = True
                 fingerprint = self._write_tags_fingerprint(data, "embedded")
+            else:
+                if not embed:
+                    self._mark_description_written(con, asset_id, data)
         if embedded_current:
             if not sidecar and retire_sidecar(path, relative):
                 outcome["sidecars_removed"] += 1
@@ -6977,6 +7048,8 @@ class SearchHandler(BaseHTTPRequestHandler):
                 or not self._may_be_current(asset, path)):
             return None
         data = self._gather_write_tags_data(con, asset_id, read_file=False)
+        if data["description_pending"]:
+            return None
         # A sidecar-only record says nothing about what is inside the photo.
         written = any(self._tags_already_written(
             asset, self._write_tags_fingerprint(data, mode), path)
@@ -9808,6 +9881,15 @@ class SearchHandler(BaseHTTPRequestHandler):
             if subject != (before["subject"] if before else ""):
                 self._queue_writes(con, [asset_id])
         self.send_json({"ok": True})
+
+    def update_description(self, body):
+        asset_id = int(body["id"])
+        description = _clean_description(body["description"])
+        with self.db() as con:
+            self.get_active_asset(con, asset_id)
+            save_description(con, asset_id, description, DESCRIPTION_WAITING)
+            self._queue_writes(con, [asset_id])
+        self.send_json({"ok": True, "description": description, "description_pending": True})
 
     def add_tag(self, body):
         asset_id = int(body["id"])
