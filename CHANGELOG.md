@@ -6,6 +6,10 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.69.3 — 2026-11-30
+
+- The **Publish photos** page used the full width of the browser window instead of a narrow column on the left.
+
 ## 1.69.2 — 2026-11-29
 
 - A photo whose write did not finish was checked by LensLedger and written automatically when its picture was intact or no safety copy was left to put back.
