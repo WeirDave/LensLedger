@@ -8,7 +8,7 @@ async function api(path, payload) {
     body: JSON.stringify({ ...payload, csrf }),
   });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'Request failed');
+  if (!response.ok) throw Object.assign(new Error(data.error || 'Request failed'), { data });
   return data;
 }
 
@@ -568,7 +568,15 @@ $('rescanSemantic').onclick = async () => {
 async function useGraphicsCard(button, message, parts, details) {
   if (!await askConfirm('Use your graphics card?', details, 'Restart and download', false)) return;
   button.disabled = true;
-  try { await api('/api/semantic/gpu-setup', { parts }); message.textContent = 'Restarting to download graphics-card support. LensLedger reopens when it is done…'; }
+  try {
+    try { await api('/api/semantic/gpu-setup', { parts }); }
+    catch (error) {
+      const jobs = error.data && error.data.running_jobs;
+      if (!(jobs && jobs.length) || !await askConfirm('LensLedger is busy', ['LensLedger is still busy with ' + jobs.join(' and ') + '.', ...(error.data.warnings || []), 'Stop it at its next safe point and continue?'], 'Stop and continue', false)) throw error;
+      await api('/api/semantic/gpu-setup', { parts, stop_running: true });
+    }
+    message.textContent = 'Restarting to download graphics-card support. LensLedger reopens when it is done…';
+  }
   catch (error) { message.textContent = error.message; button.disabled = false; }
 }
 $('useGpu').onclick = () => useGraphicsCard($('useGpu'), $('semanticMessage'), ['torch'], ['LensLedger will restart and download the PyTorch build that can use your NVIDIA graphics card (about 2.5 GB).', 'The terminal window shows the download, and LensLedger reopens when it is done. Photos already indexed stay indexed.']);

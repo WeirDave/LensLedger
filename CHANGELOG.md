@@ -6,6 +6,11 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.66.4 — 2026-11-29
+
+- Restarting while photos were waiting for automatic tag writing showed a warning first, with **Stop and restart** to go ahead.
+- The warning for a restart during **Write outstanding tags** explained that the button has to be clicked again afterwards to write the rest.
+
 ## 1.66.3 — 2026-11-29
 
 - Fixed the **Photo map** photo window so its arrows stepped through every photo behind a marker, oldest first; only the first photo of each spot could be seen before.

@@ -1356,6 +1356,64 @@ class ServerWorkflowTests(unittest.TestCase):
             rejected.exception.close()
         self.assertEqual(rejected.exception.code, 409)
         self.assertIn("writing tags", body["error"])
+        self.assertIn("Write outstanding tags", body["warnings"][0])
+
+    def queue_a_write(self):
+        from photo_index import connect
+        import tag_queue
+
+        con = connect(self.database)
+        tag_queue.add(con, [self.asset_id])
+        con.commit()
+        con.close()
+
+    def refused_restart(self, path="/api/restart"):
+        handler = self.photo_search.SearchHandler
+        with patch.object(handler, "_spawn_updater_helper", lambda self, extra_args: self.fail("must not restart")), \
+             patch.object(handler, "_schedule_shutdown", lambda self: self.fail("must not shut down")):
+            with self.assertRaises(urllib.error.HTTPError) as rejected:
+                self.post(path, {})
+            body = json.loads(rejected.exception.read().decode("utf-8"))
+            rejected.exception.close()
+        self.assertEqual(rejected.exception.code, 409)
+        return body
+
+    def test_restart_warns_while_photos_wait_for_automatic_writing(self):
+        self.queue_a_write()
+        for path in ("/api/restart", "/api/update/restart-source"):
+            body = self.refused_restart(path)
+            self.assertEqual(body["running_jobs"], ["writing tags"])
+            self.assertIn("1 photo is still waiting", body["error"])
+            self.assertIn("changes stay saved", body["warnings"][0])
+
+    def test_restart_warning_names_a_running_job_and_the_waiting_photos(self):
+        self.queue_a_write()
+        with patch.object(self.photo_search.SearchHandler, "face_scan_job", {"state": "running"}):
+            body = self.refused_restart()
+        self.assertEqual(body["running_jobs"], ["face detection", "writing tags"])
+
+    def test_stop_and_restart_keeps_the_waiting_photos_queued(self):
+        from photo_index import connect
+        import tag_queue
+
+        self.queue_a_write()
+        handler = self.photo_search.SearchHandler
+        with patch.object(handler, "_spawn_updater_helper", lambda self, extra_args: None), \
+             patch.object(handler, "_schedule_shutdown", lambda self: None):
+            result = self.json_response(self.post("/api/restart", {"stop_running": True}))
+        self.assertEqual(result["state"], "restarting")
+        con = connect(self.database)
+        self.assertEqual(tag_queue.counts(con)["waiting"], 1)
+        con.close()
+
+    def test_restart_does_not_warn_when_automatic_writing_is_off(self):
+        self.queue_a_write()
+        handler = self.photo_search.SearchHandler
+        with patch.object(self.photo_search, "auto_write_enabled", return_value=False), \
+             patch.object(handler, "_spawn_updater_helper", lambda self, extra_args: None), \
+             patch.object(handler, "_schedule_shutdown", lambda self: None):
+            result = self.json_response(self.post("/api/restart", {}))
+        self.assertEqual(result["state"], "restarting")
 
     def test_csrf_metadata_publish_restore_and_review_bin(self):
         with self.assertRaises(urllib.error.HTTPError) as rejected:

@@ -9070,12 +9070,27 @@ class SearchHandler(BaseHTTPRequestHandler):
             "message": "The verified update is being installed. LensLedger will reopen automatically.",
         }, 202)
 
+    def _auto_writes_waiting(self) -> int:
+        """Photos the automatic writer has yet to write, or 0 when it is not
+        going to write any."""
+        if not (auto_write_enabled() and self.library_is_chosen()
+                and Path(self.db_path).is_file() and self.library_root.is_dir()):
+            return 0
+        try:
+            with self.db() as con:
+                return tag_queue.counts(con)["waiting"]
+        except sqlite3.Error:
+            # A restart may be how a troubled catalog gets sorted out.
+            return 0
+
     def _refuse_restart_while_busy(self, body) -> bool:
-        """Answer the request and return True when a running job blocks the
-        restart. With `stop_running`, ask those jobs to stop at their next
-        safe point and wait for them -- the same stop Ctrl+C gives -- so the
-        banner's "Stop and restart" is one click rather than a hunt for each
-        job's own Stop button."""
+        """Answer the request and return True when a running job, or photos
+        waiting for the automatic tag writer, block the restart. With
+        `stop_running`, ask the jobs to stop at their next safe point and wait
+        for them -- the same stop Ctrl+C gives -- so the banner's "Stop and
+        restart" is one click rather than a hunt for each job's own Stop
+        button. Waiting photos need no stopping: shutdown lets the one being
+        written finish, and the queue is kept for the next start."""
         handler_class = type(self)
         running = running_cancellable_jobs(handler_class)
         if running and body.get("stop_running"):
@@ -9092,15 +9107,31 @@ class SearchHandler(BaseHTTPRequestHandler):
                 }, 409)
                 return True
             return False
-        if running:
-            self.send_json({
-                "error": f"LensLedger is still busy with {' and '.join(running)}. Restarting now "
-                         "would cut it off. Choose \"Stop and restart\" to stop it at its next safe "
-                         "point and then restart, or wait for it to finish.",
-                "running_jobs": running,
-            }, 409)
-            return True
-        return False
+        if body.get("stop_running"):
+            return False
+        warnings = []
+        if "writing tags" in running:
+            warnings.append("\"Write outstanding tags\" would stop before it finishes. Your changes "
+                            "stay saved in LensLedger: click it again after the restart to write the rest.")
+        else:
+            waiting = self._auto_writes_waiting()
+            if waiting:
+                running.append("writing tags")
+                photos = "1 photo is" if waiting == 1 else f"{waiting:,} photos are"
+                warnings.append(f"{photos} still waiting to have tags written. Your changes stay "
+                                "saved, and the writing carries on after LensLedger is back.")
+        if not running:
+            return False
+        self.send_json({
+            "error": " ".join([
+                f"LensLedger is still busy with {' and '.join(running)}. Restarting now "
+                "would interrupt it.", *warnings,
+                "Choose \"Stop and restart\" to restart now, or wait for it to finish.",
+            ]),
+            "running_jobs": running,
+            "warnings": warnings,
+        }, 409)
+        return True
 
     def restart_source(self, body):
         """Restart this process in place -- no download, no file changes. For a
