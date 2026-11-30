@@ -310,6 +310,45 @@ class ServerWorkflowTests(unittest.TestCase):
             viewer_script = response.read().decode("utf-8")
         self.assertIn("separate each name with a comma", viewer_script)
 
+    def test_a_map_marker_lists_every_photo_at_its_places(self):
+        from photo_index import connect, scan_library
+
+        for index, name in enumerate(("second.jpg", "third.jpg", "elsewhere.jpg", "binned.jpg")):
+            Image.new("RGB", (32, 24), (40 * index, 80, 24)).save(self.library / name, quality=92)
+        scan_library(self.library, self.database)
+        placed = {
+            self.photo.name: (10.12341, 20.12341, "2020-01-03", 0),
+            "second.jpg": (10.12302, 20.12302, "2020-01-01", 0),
+            "third.jpg": (10.12319, 20.12319, None, 0),
+            "elsewhere.jpg": (-30.5, 40.5, "2020-01-02", 0),
+            "binned.jpg": (10.12311, 20.12311, "2020-01-02", 1),
+        }
+        con = connect(self.database)
+        try:
+            for name, values in placed.items():
+                con.execute("""UPDATE assets SET gps_latitude=?, gps_longitude=?, capture_date=?, in_review_bin=?
+                               WHERE filename=?""", (*values, name))
+            con.commit()
+        finally:
+            con.close()
+
+        places = self.json_response(self.get("/api/map/points"))["clusters"]
+        cells = [f"cell={place['cell_latitude']},{place['cell_longitude']}" for place in places]
+        shared = cells[[place["photo_count"] for place in places].index(3)]
+
+        listed = self.json_response(self.get(f"/api/map/photos?{shared}"))["photos"]
+        self.assertEqual([photo["filename"] for photo in listed], ["second.jpg", self.photo.name, "third.jpg"])
+        self.assertEqual((listed[0]["latitude"], listed[0]["media_type"]), (10.12302, "image"))
+
+        both = self.json_response(self.get("/api/map/photos?" + "&".join(cells)))["photos"]
+        self.assertEqual([photo["filename"] for photo in both],
+                         ["second.jpg", "elsewhere.jpg", self.photo.name, "third.jpg"])
+
+        for query in ("", "cell=10.123", "cell=north,east", "cell=1,2,3"):
+            with self.assertRaises(urllib.error.HTTPError, msg=query) as refused:
+                self.get(f"/api/map/photos?{query}")
+            self.assertEqual(refused.exception.code, 400, query)
+
     def test_exact_duplicates_scope_lists_each_set_of_copies_together(self):
         from photo_index import scan_library
 

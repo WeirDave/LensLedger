@@ -341,11 +341,11 @@ The **Photo map** page shows an interactive world map with markers at every GPS-
 - **Scroll** to zoom in and out
 - **Drag** to pan
 - **Click a cluster marker** to zoom into that area
-- **Click a single marker** to see details: photo count, date range, coordinates, and a representative photo
+- **Click a single marker** to look through every photo taken at that place, oldest first. The arrow buttons, or the left and right arrow keys, step through them, and each one shows its date and coordinates.
 
-From the marker details, you can:
+From the photo window, you can:
 
-- Open the representative photo in the viewer
+- Open the photo on screen in the viewer
 - View all photos from this location
 - Open the location in OpenStreetMap
 

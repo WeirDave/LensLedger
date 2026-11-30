@@ -1318,6 +1318,7 @@ def resolve_inside(root: Path, relative) -> Path:
     return Path(full)
 
 
+MAX_MAP_CELLS = 400
 THUMBNAIL_SIZES = (160, 320, 640)
 THUMBNAIL_DEFAULT_SIZE = 320
 THUMBNAIL_CACHE_LIMIT_BYTES = 1024 * 1024 * 1024
@@ -2526,6 +2527,8 @@ class SearchHandler(BaseHTTPRequestHandler):
             return self.library_items_api(params)
         if url.path == "/api/map/points":
             return self.map_points()
+        if url.path == "/api/map/photos":
+            return self.map_photos(params)
         if url.path == "/api/diagnostics":
             return self.diagnostics()
         if url.path == "/api/log/recent":
@@ -2953,7 +2956,9 @@ class SearchHandler(BaseHTTPRequestHandler):
                 """SELECT MIN(id) AS asset_id, AVG(gps_latitude) AS latitude,
                           AVG(gps_longitude) AS longitude, COUNT(*) AS photo_count,
                           MIN(capture_date) AS first_date, MAX(capture_date) AS last_date,
-                          MIN(filename) AS filename
+                          MIN(filename) AS filename,
+                          ROUND(gps_latitude, 3) AS cell_latitude,
+                          ROUND(gps_longitude, 3) AS cell_longitude
                    FROM assets
                    WHERE in_review_bin=0 AND gps_latitude IS NOT NULL
                          AND gps_longitude IS NOT NULL
@@ -2967,12 +2972,33 @@ class SearchHandler(BaseHTTPRequestHandler):
             "clusters": [dict(row) for row in rows],
         })
 
+    def map_photos(self, params):
+        """Every photo at the places behind one map marker, oldest first."""
+        try:
+            cells = [tuple(float(part) for part in value.split(",")) for value in params.get("cell", [])]
+        except ValueError:
+            cells = []
+        if not cells or len(cells) > MAX_MAP_CELLS or any(len(cell) != 2 for cell in cells):
+            return self.send_json({"error": "invalid map location"}, 400)
+        wanted = ",".join(["(?,?)"] * len(cells))
+        with self.db() as con:
+            rows = con.execute(
+                f"""SELECT id AS asset_id, filename, media_type, capture_date,
+                           gps_latitude AS latitude, gps_longitude AS longitude
+                    FROM assets
+                    WHERE in_review_bin=0 AND gps_latitude IS NOT NULL AND gps_longitude IS NOT NULL
+                          AND (ROUND(gps_latitude, 3), ROUND(gps_longitude, 3)) IN (VALUES {wanted})
+                    ORDER BY capture_date IS NULL, capture_date, relative_path""",
+                [part for cell in cells for part in cell],
+            ).fetchall()
+        self.send_json({"photos": [dict(row) for row in rows]})
+
     def map_page(self):
         page = f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Photo map — {APP_NAME}</title><link rel="icon" href="/favicon.png?v={APP_VERSION}"><link rel="stylesheet" href="{asset_url('css/theme.css')}"><link rel="stylesheet" href="{asset_url('css/leaflet.css')}"><link rel="stylesheet" href="{asset_url('css/map.css')}">
 <link rel="stylesheet" href="{asset_url('css/confirm-dialog.css')}"><script src="{asset_url('js/confirm-dialog.js')}"></script><script src="{asset_url('js/theme.js')}"></script></head><body {bootstrap_attr({"csrf": self.csrf_token})}><header><button type="button" class="menu-toggle" id="menuToggle" aria-label="Open menu">☰</button><img src="/logo.png?v={APP_VERSION}" alt=""><div><h1>Photo map</h1><p>Embedded locations from the current library · read-only and kept local</p></div><span class="spacer"></span><button type="button" class="theme-toggle" aria-label="Toggle theme"></button><span class="count" id="count">Loading locations…</span><span class="version">v{APP_VERSION}</span></header>
 {nav_menu("map", str(self.library_root))}
-<main class="map-shell" id="viewport"><div id="markerLayer"></div><div id="streetMap" hidden></div><div class="controls"><button type="button" id="zoomIn" aria-label="Zoom in">+</button><button type="button" id="zoomOut" aria-label="Zoom out">−</button><button type="button" id="reset" aria-label="Reset map">⌂</button></div><div class="legend"><strong>Photo locations</strong>Drag to rotate and scroll to zoom. Nearby coordinates are grouped; select a marker to browse every photo from that place.<small class="map-credit">Coastlines © <a href="https://commons.wikimedia.org/wiki/User:Tubs" target="_blank" rel="noopener">TUBS</a>, Wikimedia Commons (CC BY-SA 3.0)</small></div><aside class="details" id="details"><img id="preview" alt="Representative photo from this location"><div class="details-body"><h2 id="placeTitle"></h2><p id="placeDates"></p><p id="placeCoords"></p><div class="details-actions"><a class="button" id="openPhoto">Open photo</a><a class="button secondary" id="viewAllHere">View all photos here</a><a class="button secondary" id="openStreetMap" target="_blank" rel="noopener">Open in OpenStreetMap ↗</a><button type="button" id="closeDetails">Close</button></div></div></aside><div class="lightbox" id="lightbox"><button type="button" class="lightbox-close" id="lightboxClose" aria-label="Close">×</button><button type="button" class="lightbox-prev" id="lightboxPrev" aria-label="Previous photo">‹</button><button type="button" class="lightbox-next" id="lightboxNext" aria-label="Next photo">›</button><div class="lightbox-body"><img id="lightboxImg" alt="Photo preview"><div class="lightbox-info"><h2 id="lightboxTitle"></h2><p id="lightboxDate"></p><p id="lightboxCoords"></p><div class="lightbox-counter" id="lightboxCounter"></div><div class="lightbox-actions"><a class="button secondary" id="lightboxOpen">Open in viewer</a><a class="button secondary" id="lightboxAll">View all photos here</a><a class="button secondary" id="lightboxOsm" target="_blank" rel="noopener">OpenStreetMap ↗</a></div></div></div></div><section class="empty" id="empty"><div><h2>No mapped photos yet</h2><p id="emptyText">Run an incremental library scan to collect embedded GPS coordinates. LensLedger reads them locally and never writes location data back to your files.</p><a class="button" href="/scan-photos">Scan your photos</a></div></section></main>
+<main class="map-shell" id="viewport"><div id="markerLayer"></div><div id="streetMap" hidden></div><div class="controls"><button type="button" id="zoomIn" aria-label="Zoom in">+</button><button type="button" id="zoomOut" aria-label="Zoom out">−</button><button type="button" id="reset" aria-label="Reset map">⌂</button></div><div class="legend"><strong>Photo locations</strong>Drag to rotate and scroll to zoom. Nearby coordinates are grouped; select a marker to browse every photo from that place.<small class="map-credit">Coastlines © <a href="https://commons.wikimedia.org/wiki/User:Tubs" target="_blank" rel="noopener">TUBS</a>, Wikimedia Commons (CC BY-SA 3.0)</small></div><aside class="details" id="details"><img id="preview" alt="Representative photo from this location"><div class="details-body"><h2 id="placeTitle"></h2><p id="placeDates"></p><p id="placeCoords"></p><div class="details-actions"><a class="button" id="openPhoto">Open photo</a><a class="button secondary" id="viewAllHere">View all photos here</a><a class="button secondary" id="openStreetMap" target="_blank" rel="noopener">Open in OpenStreetMap ↗</a><button type="button" id="closeDetails">Close</button></div></div></aside><div class="lightbox" id="lightbox"><button type="button" class="lightbox-close" id="lightboxClose" aria-label="Close">×</button><button type="button" class="lightbox-prev" id="lightboxPrev" aria-label="Previous photo">‹</button><button type="button" class="lightbox-next" id="lightboxNext" aria-label="Next photo">›</button><div class="lightbox-body"><img id="lightboxImg" alt="Photo preview"><video id="lightboxVideo" controls hidden></video><div class="lightbox-note" id="lightboxNote" hidden></div><div class="lightbox-info"><h2 id="lightboxTitle"></h2><p id="lightboxDate"></p><p id="lightboxCoords"></p><div class="lightbox-counter" id="lightboxCounter"></div><div class="lightbox-actions" id="lightboxActions"><a class="button secondary" id="lightboxOpen">Open in viewer</a><a class="button secondary" id="lightboxAll">View all photos here</a><a class="button secondary" id="lightboxOsm" target="_blank" rel="noopener">OpenStreetMap ↗</a></div></div></div></div><section class="empty" id="empty"><div><h2>No mapped photos yet</h2><p id="emptyText">Run an incremental library scan to collect embedded GPS coordinates. LensLedger reads them locally and never writes location data back to your files.</p><a class="button" href="/scan-photos">Scan your photos</a></div></section></main>
 <script src="{asset_url('js/three-min.js')}"></script>
 <script src="{asset_url('js/leaflet.js')}"></script>
 <script src="{asset_url('js/map.js')}" defer></script>
@@ -3353,7 +3379,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <li><strong>Scroll</strong> to zoom in and out</li>
 <li><strong>Drag</strong> to pan</li>
 <li><strong>Click a cluster marker</strong> to zoom into that area</li>
-<li><strong>Click a single marker</strong> to see photo count, date range, coordinates, and a preview</li>
+<li><strong>Click a single marker</strong> to look through every photo taken at that place, oldest first. The arrow buttons, or the left and right arrow keys, step through them, and each one shows its date and coordinates.</li>
 </ul>
 <p>From marker details you can open the photo in the viewer, view all photos from that location, or open the coordinates in OpenStreetMap.</p>
 <p>GPS coordinates are extracted during the Photo locations scan and are never written back to your files.</p>

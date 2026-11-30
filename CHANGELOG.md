@@ -6,6 +6,12 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.66.3 — 2026-11-29
+
+- Fixed the **Photo map** photo window so its arrows stepped through every photo behind a marker, oldest first; only the first photo of each spot could be seen before.
+- Videos played in that window, and a RAW file showed a note in place of a broken picture.
+- Each photo showed its own file name, date and coordinates.
+
 ## 1.66.2 — 2026-11-29
 
 - Fixed text typed in the **Description** box being erased by a subject, tag or person change, or by moving to another photo, before it was published.

@@ -263,45 +263,99 @@ function selectMarker(button, cluster) {
 }
 
 var lightbox = document.getElementById('lightbox');
-var lbPhotos = [], lbIndex = 0;
+var lbPhotos = [], lbIndex = 0, lbRequest = 0;
 
+// A marker stands for one or more places; the arrows step through the photos
+// taken there, which the marker data only counts.
 function showLightbox(point) {
-  lbPhotos = point._sources ? point._sources.slice() : [point];
+  var query = (point._sources || [point]).map(function (place) {
+    return 'cell=' + encodeURIComponent(place.cell_latitude + ',' + place.cell_longitude);
+  }).join('&');
+  var request = ++lbRequest;
+  lbPhotos = [];
   lbIndex = 0;
   lightbox.classList.add('open');
-  renderLightboxPhoto();
+  renderLightboxMessage('Loading photos…');
+  fetch('/api/map/photos?' + query).then(function (r) {
+    if (!r.ok) throw new Error();
+    return r.json();
+  }).then(function (data) {
+    if (request !== lbRequest) return;
+    lbPhotos = data.photos;
+    if (lbPhotos.length) renderLightboxPhoto();
+    else renderLightboxMessage('No photos found here.');
+  }).catch(function () {
+    if (request === lbRequest) renderLightboxMessage('The photos could not be loaded.');
+  });
+}
+
+function showLightboxMedia(type, assetId, message) {
+  var image = document.getElementById('lightboxImg');
+  var video = document.getElementById('lightboxVideo');
+  var note = document.getElementById('lightboxNote');
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+  image.removeAttribute('src');
+  image.hidden = type !== 'image';
+  video.hidden = type !== 'video';
+  note.hidden = !message;
+  note.textContent = message || '';
+  if (type === 'image') image.src = '/media?id=' + assetId;
+  if (type === 'video') video.src = '/media?id=' + assetId;
+}
+
+function renderLightboxMessage(message) {
+  showLightboxMedia(null, null, message);
+  ['lightboxTitle', 'lightboxDate', 'lightboxCoords', 'lightboxCounter'].forEach(function (id) {
+    document.getElementById(id).textContent = '';
+  });
+  document.getElementById('lightboxActions').hidden = true;
+  document.getElementById('lightboxPrev').disabled = true;
+  document.getElementById('lightboxNext').disabled = true;
 }
 
 function renderLightboxPhoto() {
   var p = lbPhotos[lbIndex];
-  document.getElementById('lightboxImg').src = '/media?id=' + p.asset_id;
-  document.getElementById('lightboxTitle').textContent = (p.filename || 'Photo') + (p.photo_count > 1 ? ' (+' + (p.photo_count - 1) + ' more)' : '');
-  document.getElementById('lightboxDate').textContent = p.first_date === p.last_date
-    ? (p.first_date || 'Date unknown')
-    : (p.first_date || 'Unknown') + ' – ' + (p.last_date || 'Unknown');
+  showLightboxMedia(p.media_type, p.asset_id,
+    p.media_type === 'raw' ? 'RAW photo. A browser preview is not available yet.' : '');
+  document.getElementById('lightboxTitle').textContent = p.filename;
+  document.getElementById('lightboxDate').textContent = p.capture_date || 'Date unknown';
   document.getElementById('lightboxCoords').textContent = p.latitude.toFixed(5) + ', ' + p.longitude.toFixed(5);
   document.getElementById('lightboxCounter').textContent = lbPhotos.length > 1 ? (lbIndex + 1) + ' / ' + lbPhotos.length : '';
-  document.getElementById('lightboxOpen').href = '/?date=' + (p.first_date || '') + '&selected=' + p.asset_id;
+  document.getElementById('lightboxOpen').href = '/?date=' + (p.capture_date || '') + '&selected=' + p.asset_id;
   document.getElementById('lightboxAll').href = '/?near=' + p.latitude.toFixed(1) + ',' + p.longitude.toFixed(1) + '&scope=all&sort=newest';
   document.getElementById('lightboxOsm').href = 'https://www.openstreetmap.org/?mlat=' + p.latitude.toFixed(6) + '&mlon=' + p.longitude.toFixed(6) + '#map=16/' + p.latitude.toFixed(6) + '/' + p.longitude.toFixed(6);
+  document.getElementById('lightboxActions').hidden = false;
   document.getElementById('lightboxPrev').disabled = lbIndex === 0;
   document.getElementById('lightboxNext').disabled = lbIndex === lbPhotos.length - 1;
 }
 
+function stepLightbox(step) {
+  var next = lbIndex + step;
+  if (next < 0 || next >= lbPhotos.length) return;
+  lbIndex = next;
+  renderLightboxPhoto();
+}
+
 function closeLightbox() {
   lightbox.classList.remove('open');
+  lbRequest++;
   lbPhotos = [];
+  showLightboxMedia(null, null, '');
 }
 
 document.getElementById('lightboxClose').onclick = closeLightbox;
-document.getElementById('lightboxPrev').onclick = function () { if (lbIndex > 0) { lbIndex--; renderLightboxPhoto(); } };
-document.getElementById('lightboxNext').onclick = function () { if (lbIndex < lbPhotos.length - 1) { lbIndex++; renderLightboxPhoto(); } };
+document.getElementById('lightboxPrev').onclick = function () { stepLightbox(-1); };
+document.getElementById('lightboxNext').onclick = function () { stepLightbox(1); };
 lightbox.onclick = function (e) { if (e.target === lightbox) closeLightbox(); };
 document.addEventListener('keydown', function (e) {
   if (!lightbox.classList.contains('open')) return;
   if (e.key === 'Escape') closeLightbox();
-  else if (e.key === 'ArrowLeft' && lbIndex > 0) { lbIndex--; renderLightboxPhoto(); }
-  else if (e.key === 'ArrowRight' && lbIndex < lbPhotos.length - 1) { lbIndex++; renderLightboxPhoto(); }
+  // A focused video uses the arrow keys to seek.
+  else if (e.target.tagName === 'VIDEO') return;
+  else if (e.key === 'ArrowLeft') stepLightbox(-1);
+  else if (e.key === 'ArrowRight') stepLightbox(1);
 });
 
 function show(point) {

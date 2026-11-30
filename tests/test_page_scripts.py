@@ -152,6 +152,49 @@ class DuplicateCardsSayWhereEachCopyIs(unittest.TestCase):
         self.assertIn("fileSize(item.size_bytes)", body)
 
 
+@unittest.skipUnless(shutil.which("node"), "node is needed to run the map page's own script")
+class MapArrowsStepThroughEveryPhoto(unittest.TestCase):
+    """Runs the real lightbox code from web/js/map.js against a stand-in page."""
+
+    SCRIPT = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const code = src.slice(src.indexOf("var lightbox = document"), src.indexOf('function show(point)'));
+const elements = {};
+const make = () => ({ classList: { add() {}, remove() {}, contains: () => true }, pause() {}, load() {},
+  removeAttribute(name) { delete this[name]; } });
+let onKey, requested;
+const document = { getElementById: id => elements[id] || (elements[id] = make()),
+  addEventListener: (name, handler) => { onKey = handler; } };
+const photos = [1, 2, 3].map(id => ({ asset_id: id, filename: id + '.jpg', latitude: 1, longitude: 2,
+  media_type: id === 2 ? 'video' : 'image', capture_date: '2020-01-0' + id }));
+const fetch = async url => { requested = url; return { ok: true, json: async () => ({ photos }) }; };
+eval(code);
+const seen = () => [elements.lightboxCounter.textContent, elements.lightboxTitle.textContent,
+  !elements.lightboxVideo.hidden, elements.lightboxPrev.disabled, elements.lightboxNext.disabled];
+(async () => {
+  showLightbox({ cell_latitude: 1.5, cell_longitude: -2.25, photo_count: 3 });
+  await new Promise(setImmediate);
+  const steps = [seen()];
+  elements.lightboxNext.onclick(); steps.push(seen());
+  onKey({ key: 'ArrowRight', target: {} }); steps.push(seen());
+  onKey({ key: 'ArrowRight', target: {} }); steps.push(seen());
+  elements.lightboxPrev.onclick(); steps.push(seen());
+  console.log(JSON.stringify({ requested, steps }));
+})();
+"""
+
+    def test_one_place_with_several_photos_can_be_browsed(self):
+        done = subprocess.run(["node", "-e", self.SCRIPT, str(WEB_JS / "map.js")],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = json.loads(done.stdout)
+        self.assertEqual(result["requested"], "/api/map/photos?cell=1.5%2C-2.25")
+        first, second, third = (["1 / 3", "1.jpg", False, True, False], ["2 / 3", "2.jpg", True, False, False],
+                                ["3 / 3", "3.jpg", False, False, True])
+        self.assertEqual(result["steps"], [first, second, third, third, second])
+
+
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class EveryPageScriptParses(unittest.TestCase):
     def test_no_script_has_a_syntax_error(self):
