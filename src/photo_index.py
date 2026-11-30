@@ -618,6 +618,18 @@ def _configure_connection(con: sqlite3.Connection) -> sqlite3.Connection:
             "UPDATE text_data SET ocr_error='' "
             "WHERE ocr_error LIKE '%WindowsPowerShell%powershell.exe%'"
         )
+    # Photos at the top of a library were once tagged "." after their folder.
+    # Looked for first, so that opening the database does not write to it.
+    if con.execute("SELECT 1 FROM folder_tags WHERE folder='.' AND tag='.'").fetchone():
+        con.execute(
+            "DELETE FROM asset_tags WHERE source='folder_rule' "
+            "AND tag_id IN (SELECT id FROM tags WHERE name='.')"
+        )
+        con.execute("DELETE FROM folder_tags WHERE folder='.' AND tag='.'")
+        con.execute(
+            "DELETE FROM tags WHERE name='.' "
+            "AND NOT EXISTS (SELECT 1 FROM asset_tags WHERE tag_id=tags.id)"
+        )
     if not con.execute("SELECT 1 FROM library_metadata WHERE key='library_id'").fetchone():
         import uuid
         con.execute("INSERT OR IGNORE INTO library_metadata(key,value) VALUES ('library_id',?)", (str(uuid.uuid4()),))

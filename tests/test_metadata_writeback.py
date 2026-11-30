@@ -827,7 +827,7 @@ class TestWriteTagsEndpoint(unittest.TestCase):
         con = sqlite3.connect(self.database)
         tag_id = int(con.execute("INSERT INTO tags(name) VALUES ('Zoë ā 日本')").lastrowid)
         con.execute(
-            "INSERT INTO asset_tags(asset_id, tag_id, source, confidence) VALUES (?, ?, 'manual', 1)",
+            "INSERT INTO asset_tags(asset_id, tag_id, source, confidence) VALUES (?, ?, 'asset_rule', 1)",
             (self.asset_id, tag_id),
         )
         con.execute(
@@ -983,7 +983,7 @@ class TestWriteTagsEndpoint(unittest.TestCase):
         con.execute("UPDATE assets SET tags_scanned=2")
         tag_id = int(con.execute("INSERT INTO tags(name) VALUES ('sunset')").lastrowid)
         con.execute(
-            "INSERT INTO asset_tags(asset_id, tag_id, source, confidence) VALUES (?, ?, 'manual', 1)",
+            "INSERT INTO asset_tags(asset_id, tag_id, source, confidence) VALUES (?, ?, 'asset_rule', 1)",
             (self.asset_id, tag_id),
         )
         con.commit()
@@ -1009,7 +1009,7 @@ class TestWriteTagsEndpoint(unittest.TestCase):
         tag_id = int(con.execute("INSERT INTO tags(name) VALUES ('sunset')").lastrowid)
         con.execute(
             "INSERT INTO asset_tags(asset_id, tag_id, source, confidence) "
-            "SELECT id, ?, 'manual', 1 FROM assets", (tag_id,))
+            "SELECT id, ?, 'asset_rule', 1 FROM assets", (tag_id,))
         con.commit()
         con.close()
 
@@ -1433,6 +1433,12 @@ class TestWriteTagsEndpoint(unittest.TestCase):
         self._sql("INSERT INTO asset_annotations(relative_path,subject,tags) VALUES (?,?,'') "
                   "ON CONFLICT(relative_path) DO UPDATE SET subject=excluded.subject",
                   self.photo.name, subject)
+        # Saving a subject records it as a tag too.
+        from photo_index import set_source_tags
+        con = sqlite3.connect(self.database)
+        set_source_tags(con, self.asset_id, "subject", [subject] if subject else [])
+        con.commit()
+        con.close()
 
     def _copies(self):
         return list(self.photo_search.metadata_backup_root().rglob("*.before-write-tags-*"))

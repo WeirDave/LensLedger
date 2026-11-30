@@ -6,6 +6,10 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.69.1 — 2026-11-29
+
+- Photos at the top level of a library no longer showed a folder tag that was only "." under **Event / folder tags**, and the tag already saved for them was removed.
+
 ## 1.69.0 — 2026-11-29
 
 - A description typed in the photo's side panel was saved when the box was left, and written into the photo a few seconds later like a tag.

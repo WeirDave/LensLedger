@@ -138,6 +138,50 @@ class DatabaseTests(unittest.TestCase):
         con.close()
         self.assertIn("Out with Candy", tags)
 
+    def folder_tag_rows(self, database):
+        con = sqlite3.connect(database)
+        rows = (
+            sorted(con.execute("SELECT folder, tag FROM folder_tags")),
+            sorted(row[0] for row in con.execute(
+                """SELECT t.name FROM asset_tags at JOIN tags t ON t.id=at.tag_id
+                   WHERE at.source='folder_rule'""")),
+            sorted(row[0] for row in con.execute("SELECT name FROM tags")),
+        )
+        con.close()
+        return rows
+
+    def test_a_photo_at_the_top_of_the_library_gets_no_folder_tag(self):
+        from photo_index import scan_library
+
+        library = self.root / "photos"
+        library.mkdir()
+        (library / "photo.jpg").write_bytes(b"synthetic")
+        database = self.root / "library.sqlite3"
+
+        self.assertEqual(scan_library(library, database), 0)
+        self.assertEqual(self.folder_tag_rows(database), ([], [], []))
+
+    def test_opening_the_database_removes_the_dot_tag_and_keeps_the_others(self):
+        from photo_index import connect, scan_library, set_source_tags
+
+        library = self.root / "photos"
+        library.mkdir()
+        (library / "photo.jpg").write_bytes(b"synthetic")
+        database = self.root / "library.sqlite3"
+        self.assertEqual(scan_library(library, database), 0)
+        # As an earlier version left it, beside a tag added by hand.
+        con = connect(database)
+        con.executemany("INSERT INTO folder_tags(folder, tag) VALUES ('.', ?)", [(".",), ("Regatta",)])
+        asset_id = con.execute("SELECT id FROM assets").fetchone()[0]
+        set_source_tags(con, asset_id, "folder_rule", [".", "Regatta"])
+        con.commit()
+        con.close()
+
+        connect(database).close()
+
+        self.assertEqual(self.folder_tag_rows(database),
+                         ([(".", "Regatta")], ["Regatta"], ["Regatta"]))
+
     def test_backfill_folder_tags_covers_folders_indexed_before_a_pattern_existed(self):
         from database_tools import backfill_folder_tags
         from photo_index import scan_library

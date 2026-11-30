@@ -139,7 +139,7 @@ class PhotosThatCouldNotBeRead(AutoWriteTestCase):
 class RemovingAFolderTag(AutoWriteTestCase):
     def panel(self):
         detail = self.json_response(self.get(f"/api/asset?id={self.asset_id}"))
-        return {key: sorted(tag["name"] for tag in detail[key] if tag["name"] != ".")
+        return {key: sorted(tag["name"] for tag in detail[key])
                 for key in ("image_tags", "context_tags")}
 
     def folder_tags_on_record(self, folder):

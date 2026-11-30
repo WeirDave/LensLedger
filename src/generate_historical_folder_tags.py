@@ -187,9 +187,11 @@ def _fallback_tags(text: str) -> list[str]:
     "Out with Candy" or "Downtown LA and Olvera Street" should never end up
     with zero tags just because it's not a recognized category of event."""
     candidates = [part.strip() for segment in text.split(" / ") for part in segment.split(",")]
+    # The top of a library is the folder ".", which is not a name.
     return [
         part for part in candidates
-        if part and part.casefold() not in GENERIC_FOLDER_NAMES and not part.isdigit()
+        if any(character.isalnum() for character in part)
+        and part.casefold() not in GENERIC_FOLDER_NAMES and not part.isdigit()
     ]
 
 
