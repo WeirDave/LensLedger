@@ -3548,7 +3548,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <p>The <a href="/publish">Publish photos</a> page has one <strong>Write outstanding tags</strong> button. It writes everything LensLedger holds &mdash; auto-classified tags, typed tags, confirmed people, the subject, the description or any text found in the picture, and star ratings &mdash; into every photo that has changed since it was last written. People who have been named but not yet written are listed under <strong>Names waiting to be written</strong>, and their photos are written first.</p>
 <p>The button first checks which photos need writing. The check works from LensLedger&rsquo;s database without opening the photos, and <strong>Stop checking</strong> ends it. LensLedger then shows how many photos need writing and how many are already up to date, and writes nothing until the run is confirmed. If there is not enough room for the safety copies it says how short it is. The run shows progress and <strong>Stop writing</strong> stops it between photos, so nothing is left half-written. A photo changed by another program since the last scan is read again before it is written, so tags added there are kept.</p>
 <p>A caption or title that a camera or another program put in a photo is not erased. Text found in a picture is written as the caption only when the photo has no other caption and no description was saved or removed in LensLedger. A description or subject typed in LensLedger replaces the caption or title.</p>
-<p>Anything a file cannot carry is listed underneath with the reason, with a <strong>Repair</strong> button beside a damaged JPEG that can be repaired. A file that cannot hold embedded tags at all gets a sidecar file beside it instead and is named as having done so.</p>
+<p>Anything a file cannot carry is listed below the <strong>Activity log</strong> with the reason, with a <strong>Repair</strong> button beside a damaged JPEG that can be repaired. A file that cannot hold embedded tags at all gets a sidecar file beside it instead and is named as having done so.</p>
 <h3>Garbled keywords</h3>
 <p>LensLedger versions before 1.57.1 could add garbled copies of accented names and keywords to photos, such as <code>Zo&Atilde;&laquo; Quill</code> beside <code>Zo&euml; Quill</code>, with further copies on later writes. When the database lists a photo that may hold one, the <a href="/publish">Publish photos</a> page shows a <strong>Garbled keywords</strong> card.</p>
 <ol>
@@ -4990,7 +4990,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <p class="intro">{publish_intro()}</p>
 <section class="card" id="writeTagsSection">
 <h3>Write tags to photos</h3>
-<p>Writes names, tags, subjects, descriptions, text found in pictures and star ratings to every photo that has changed since it was last written. Photos with newly named people go first. A caption or title already in a photo is not erased. Choose whether tags go inside the photo files or into sidecar files in <a href="/settings#metadata-publishing">Settings</a>. Anything a file cannot carry is listed below the buttons.</p>
+<p>Writes names, tags, subjects, descriptions, text found in pictures and star ratings to every photo that has changed since it was last written. Photos with newly named people go first. A caption or title already in a photo is not erased. Choose whether tags go inside the photo files or into sidecar files in <a href="/settings#metadata-publishing">Settings</a>. Anything a file cannot carry is listed below the activity log.</p>
 <div class="publish-summary" id="publishSummary"><div class="loading-spinner"></div> Loading&hellip;</div>
 <div class="publish-actions">
 <button type="button" class="primary-action" id="writeAllTags">Write outstanding tags</button>
@@ -5002,10 +5002,18 @@ class SearchHandler(BaseHTTPRequestHandler):
 <div class="classify-status" id="classifyStatus" hidden></div>
 <div class="write-tags-status" id="writeTagsStatus" hidden></div>
 <div class="progress-bar-track" id="writeTagsBarWrap" hidden><div class="progress-bar-fill" id="writeTagsBar"></div></div>
-<div class="write-tags-report" id="writeTagsReport" hidden></div>
 <p class="queue-status" id="queueStatus" role="status" hidden></p>
-<div class="write-tags-report" id="notWritten" hidden></div>
 </section>
+<section class="card" id="activitySection">
+<h3>Activity log</h3>
+<p>Everything LensLedger is doing appears here as it happens &mdash; the same lines the terminal window shows. Lines include real photo paths, so remove them before sharing a screenshot or a copy.</p>
+<div class="code-window">
+<div class="code-window-bar"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-title">LensLedger activity log</span><span class="code-state" id="activityState">Connecting…</span><button type="button" class="secondary" id="copyActivity">Copy</button><button type="button" class="secondary" id="clearActivity">Clear</button></div>
+<pre class="code-body" id="activityLog" role="log" tabindex="0" aria-label="Activity log"></pre>
+</div>
+</section>
+<div class="write-tags-report" id="writeTagsReport" hidden></div>
+<div class="write-tags-report" id="notWritten" hidden></div>
 <section class="card" id="garbledSection" hidden>
 <h3>Garbled keywords</h3>
 <p>LensLedger versions before 1.57.1 could add garbled copies of accented names and keywords to photos, such as &ldquo;Zo&Atilde;&laquo;&rdquo; beside &ldquo;Zo&euml;&rdquo;. <strong>Check photos</strong> lists them without writing anything. A keyword is listed only when it is an exact garbled copy of another keyword or name in the same photo.</p>
@@ -5018,14 +5026,6 @@ class SearchHandler(BaseHTTPRequestHandler):
 <div class="write-tags-status" id="garbledStatus" role="status" hidden></div>
 <div class="progress-bar-track" id="garbledBarWrap" hidden><div class="progress-bar-fill" id="garbledBar"></div></div>
 <div class="write-tags-report" id="garbledReport" hidden></div>
-</section>
-<section class="card" id="activitySection">
-<h3>Activity log</h3>
-<p>Everything LensLedger is doing appears here as it happens &mdash; the same lines the terminal window shows. Lines include real photo paths, so remove them before sharing a screenshot or a copy.</p>
-<div class="code-window">
-<div class="code-window-bar"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="code-title">LensLedger activity log</span><span class="code-state" id="activityState">Connecting…</span><button type="button" class="secondary" id="copyActivity">Copy</button><button type="button" class="secondary" id="clearActivity">Clear</button></div>
-<pre class="code-body" id="activityLog" role="log" tabindex="0" aria-label="Activity log"></pre>
-</div>
 </section>
 <section id="namesWaiting" hidden>
 <h3>Names waiting to be written</h3>

@@ -6,6 +6,11 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.69.4 — 2026-11-30
+
+- On the **Publish photos** page, the lists of photos with something to report moved below the **Activity log**, so the log stayed in place while the lists grew.
+- The progress bar showed from the first photo written. It had stayed empty until half a percent of a run was done.
+
 ## 1.69.3 — 2026-11-30
 
 - The **Publish photos** page used the full width of the browser window instead of a narrow column on the left.

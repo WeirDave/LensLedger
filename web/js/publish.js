@@ -266,6 +266,12 @@ function fileReport(title, className, items, repaired, canRetry) {
   return box;
 }
 
+// Not rounded to whole percents: in a large run that leaves the bar empty for
+// the first hundreds of photos.
+function barWidth(done, total) {
+  return done ? 'max(8px, ' + Math.min(100, (done / total) * 100) + '%)' : '0';
+}
+
 function renderWriteTagsJob(job) {
   const status = $('writeTagsStatus');
   const report = $('writeTagsReport');
@@ -280,8 +286,7 @@ function renderWriteTagsJob(job) {
 
   if (running && job.total) {
     barWrap.hidden = false;
-    $('writeTagsBar').style.width =
-      Math.min(100, Math.round(((job.done || 0) / job.total) * 100)) + '%';
+    $('writeTagsBar').style.width = barWidth(job.done, job.total);
   } else {
     barWrap.hidden = true;
   }
@@ -519,8 +524,7 @@ function renderGarbledJob(job) {
   const working = running && job.total;
   $('garbledBarWrap').hidden = !working;
   if (working) {
-    $('garbledBar').style.width =
-      Math.min(100, Math.round(((job.done || 0) / job.total) * 100)) + '%';
+    $('garbledBar').style.width = barWidth(job.done, job.total);
   }
   const left = job.left || [];
   const groups = [
