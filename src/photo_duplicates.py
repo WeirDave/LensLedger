@@ -253,6 +253,20 @@ def plan_keep_best(con: sqlite3.Connection, groups: list[list[dict]]) -> list[di
     return plan
 
 
+def one_run(plan: list[dict], limit: int) -> list[dict]:
+    """The sets one run handles: whole sets in order, up to ``limit`` copies.
+    A first set larger than the limit is still handled. The preview and the move
+    both use this, so what was shown is what moves."""
+    chosen: list[dict] = []
+    copies = 0
+    for entry in plan:
+        if copies and copies + len(entry["extras"]) > limit:
+            break
+        chosen.append(entry)
+        copies += len(entry["extras"])
+    return chosen
+
+
 def plan_token(plan: list[dict]) -> str:
     """Identifies exactly which files a preview promised to keep and to bin."""
     digest = hashlib.sha256()

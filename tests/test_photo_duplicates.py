@@ -198,6 +198,25 @@ class StoredHashAndCacheTests(unittest.TestCase):
         self.assertEqual((len(calls), third), (2, []))
 
 
+class OneRunTests(unittest.TestCase):
+    def plan(self, *copies):
+        return [{"extras": [{}] * count} for count in copies]
+
+    def test_a_run_takes_whole_sets_up_to_the_limit(self):
+        from photo_duplicates import one_run
+
+        plan = self.plan(2, 2, 2)
+        self.assertEqual(one_run(plan, 5), plan[:2])
+        self.assertEqual(one_run(plan, 4), plan[:2])
+        self.assertEqual(one_run(plan, 6), plan)
+
+    def test_a_first_set_larger_than_the_limit_is_still_handled(self):
+        from photo_duplicates import one_run
+
+        plan = self.plan(5, 1)
+        self.assertEqual(one_run(plan, 3), plan[:1])
+
+
 class KeepBestTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

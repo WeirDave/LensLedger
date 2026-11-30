@@ -593,6 +593,7 @@ class ServerWorkflowTests(unittest.TestCase):
         self.assertEqual((preview["sets"], preview["extras"]), (1, 1))
         self.assertEqual(preview["bytes"], copy.stat().st_size)
         self.assertEqual(preview["examples"][0]["keeper"]["id"], self.asset_id)
+        self.assertEqual(preview["move_ids"], [copy_id], "the page grays exactly these")
 
         done = self.json_response(self.post("/api/duplicates/keep-best", {"token": preview["token"]}))
 
@@ -611,6 +612,26 @@ class ServerWorkflowTests(unittest.TestCase):
         restored = self.json_response(self.post("/api/review-bin/restore-batch", {"review_ids": done["review_ids"]}))
         self.assertEqual(restored["restored"], 1)
         self.assertTrue(copy.is_file())
+
+    def test_keep_best_moves_exactly_the_copies_the_preview_named(self):
+        from photo_index import scan_library
+
+        self.make_duplicate_set()
+        other = self.library / "other.jpg"
+        Image.new("RGB", (32, 24), (200, 10, 10)).save(other, quality=92)
+        (self.library / "other (copy).jpg").write_bytes(other.read_bytes())
+        self.assertEqual(scan_library(self.library, self.database), 0)
+
+        with patch.object(self.photo_search, "KEEP_BEST_LIMIT", 1):
+            preview = self.json_response(self.post("/api/duplicates/keep-best/preview", {}))
+            self.assertEqual((preview["sets"], preview["extras"], len(preview["move_ids"])), (2, 2, 1))
+            done = self.json_response(self.post("/api/duplicates/keep-best", {"token": preview["token"]}))
+
+        self.assertEqual((done["binned"], done["remaining"]), (1, 1))
+        con = sqlite3.connect(self.database)
+        binned = [int(row[0]) for row in con.execute("SELECT id FROM assets WHERE in_review_bin=1")]
+        con.close()
+        self.assertEqual(binned, preview["move_ids"])
 
     def test_keep_best_refuses_when_the_sets_changed_since_the_preview(self):
         copy, _copy_id = self.make_duplicate_set()

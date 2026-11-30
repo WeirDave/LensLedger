@@ -427,8 +427,21 @@ async function openMenuPanel(name,opts){
   if(name==='trash')return openTrashPanel();
 }
 const batchSelected=new Set();let lastClickedThumbIndex=null;
+// The copies "Keep best copies" is about to move, while it waits to be confirmed.
+const keepLeaving=new Set();
+function markLeaving(){document.querySelectorAll('.thumb').forEach(t=>t.classList.toggle('leaving',keepLeaving.has(Number(t.dataset.id))))}
+function endKeepPreview(){
+  if(!keepLeaving.size)return;
+  keepLeaving.clear();
+  markLeaving();
+  $('filmstrip').classList.remove('previewing');
+  $('keepBar')?.remove();
+  const button=$('keepBest');if(button)button.disabled=false;
+}
 function updateBatchBar(){
   const count=batchSelected.size;
+  // Choosing photos by hand replaces the preview, and its bar would cover this one.
+  if(count)endKeepPreview();
   $('batchBar').classList.toggle('visible',count>0);
   $('batchCount').textContent=count+' selected';
 }
@@ -556,7 +569,7 @@ function showViewer(){if(!inResults())return;const f=$('filmstrip');resultsScrol
 function showResults(){if(inResults()||!$('filmstrip'))return;document.body.classList.add('results-mode');$('sidebar').classList.remove('open');$('sidebarBackdrop').classList.remove('open');const f=$('filmstrip');f.scrollLeft=0;f.scrollTop=resultsScroll;requestAnimationFrame(()=>{f.scrollTop=resultsScroll;document.querySelector('.thumb.active')?.scrollIntoView({block:'nearest'});if(filmstripObserver)observeFilmstripEnd()})}
 document.addEventListener('keydown',e=>{if(e.key!=='Escape'||inResults()||document.body.classList.contains('people-gallery-mode'))return;if(['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)||e.target.isContentEditable)return;if(document.querySelector('dialog[open],.modal-backdrop.open,.menu-panel.open,.date-popover.open,.help-popover.open,.group-tag-dropdown.open,.sidebar.open,.lightbox.open'))return;if(batchSelected.size)return;showResults()},true);
 function fileSize(bytes){const mb=bytes/1048576;return mb>=1?mb.toFixed(mb<10?1:0)+' MB':Math.max(1,Math.round(bytes/1024))+' KB'}
-function buildThumb(item){const b=document.createElement('button');b.className='thumb';b.dataset.id=item.id;b.title=item.filename;b.onclick=e=>{
+function buildThumb(item){const b=document.createElement('button');b.className='thumb';b.dataset.id=item.id;b.title=item.filename;if(keepLeaving.has(Number(item.id)))b.classList.add('leaving');b.onclick=e=>{
   if(e.ctrlKey||e.metaKey||(selecting&&!e.shiftKey)){
     e.preventDefault();toggleBatchSelect(Number(item.id),b);lastClickedThumbIndex=items.findIndex(x=>Number(x.id)===Number(item.id));return;
   }
@@ -817,31 +830,53 @@ checkServerVersion();setInterval(checkServerVersion,30000);
 async function keepBestCopies(){
   const q=LL.query||{};
   const filters={q:q.q||'',date:q.date||'',rating:q.rating?String(q.rating):'',near:q.near||'',from:q.from||'',to:q.to||'',people:q.people||[],kind:q.kind||'',camera:q.camera||'',shape:q.shape||'',gps:q.gps||'',folder:q.folder||''};
+  const button=$('keepBest');button.disabled=true;
   let preview;
   try{preview=await api('/api/duplicates/keep-best/preview',filters)}
-  catch(e){await askNotice('Could not check the duplicate sets',[e.message]);return}
-  if(!preview||!preview.sets){await askNotice('Nothing to clean up',['No set of identical photos is left in this view.']);return}
+  catch(e){button.disabled=false;await askNotice('Could not check the duplicate sets',[e.message]);return}
+  if(!preview||!preview.sets){button.disabled=false;await askNotice('Nothing to clean up',['No set of identical photos is left in this view.']);return}
+  showKeepPreview(filters,preview);
+}
+// A bar rather than a dialog, so the grayed copies can be looked through first.
+function showKeepPreview(filters,preview){
+  setSelecting(false);
+  preview.move_ids.forEach(id=>keepLeaving.add(Number(id)));
+  markLeaving();
+  $('filmstrip').classList.add('previewing');
+  const count=preview.move_ids.length,copies=count+' cop'+(count===1?'y':'ies');
   const megabytes=preview.bytes/1048576;
   const size=megabytes>=1024?(megabytes/1024).toFixed(1)+' GB':megabytes>=1?megabytes.toFixed(megabytes<10?1:0)+' MB':Math.max(1,Math.round(preview.bytes/1024))+' KB';
   const lines=[
-    preview.sets+' set'+(preview.sets===1?'':'s')+' of identical photos. In each, the photo listed first stays.',
-    'The other '+preview.extras+' go to the Review Bin ('+size+' to free), and each can be put back from the menu under Trash & restore.',
-    'Ratings, tags, subjects, notes and confirmed people on the others are copied onto the photo that stays.'
+    copies+' to move ('+size+' to free). In each set, the photo in color stays and gets the others’ ratings, tags, subjects, notes and confirmed people.',
+    'Each moved copy can be put back from ☰ → Trash & restore.'
   ];
-  if(preview.extras>preview.limit)lines.push('This run moves the first '+preview.limit+' copies. Run it again for the rest.');
-  (preview.examples||[]).slice(0,3).forEach(function(entry){lines.push('Keeps '+entry.keeper.filename+' ('+entry.keeper.folder+') and moves '+entry.extras.length+' other cop'+(entry.extras.length===1?'y':'ies')+'.')});
-  if(!await askConfirm('Keep one copy of each set?',lines,'Keep best copies',false))return;
-  setStatus('Moving copies to the Review Bin…');
-  try{
-    const done=await api('/api/duplicates/keep-best',{...filters,token:preview.token});
-    setStatus('');
-    const summary=[done.binned+' cop'+(done.binned===1?'y':'ies')+' from '+done.sets+' set'+(done.sets===1?'':'s')+' moved to the Review Bin.'];
-    if(done.remaining)summary.push(done.remaining+' more remain. Run it again to continue.');
-    await askNotice('Duplicates cleaned up',summary);
-    location.reload();
-  }catch(e){setStatus('');await askNotice('Could not clean up the duplicates',[e.message])}
+  if(preview.extras>count)lines.push('This run moves the first '+count+' of '+preview.extras+' copies. Run it again for the rest.');
+  const bar=document.createElement('div');bar.className='batch-bar keep-bar visible';bar.id='keepBar';bar.setAttribute('role','region');bar.setAttribute('aria-label','Confirm Keep best copies');
+  const heading=document.createElement('strong');heading.className='batch-count';heading.setAttribute('role','status');heading.textContent='Grayed photos will move to the Review Bin';
+  bar.append(heading,...lines.map(text=>Object.assign(document.createElement('p'),{textContent:text})));
+  const cancel=Object.assign(document.createElement('button'),{type:'button',className:'secondary',textContent:'Cancel',onclick:endKeepPreview});
+  const move=Object.assign(document.createElement('button'),{type:'button',textContent:'Move '+copies});
+  move.onclick=async()=>{
+    move.disabled=cancel.disabled=true;heading.textContent='Moving copies to the Review Bin…';
+    try{
+      const done=await api('/api/duplicates/keep-best',{...filters,token:preview.token});
+      const summary=[done.binned+' cop'+(done.binned===1?'y':'ies')+' from '+done.sets+' set'+(done.sets===1?'':'s')+' moved to the Review Bin.'];
+      if(done.remaining)summary.push(done.remaining+' more remain. Run it again to continue.');
+      await askNotice('Duplicates cleaned up',summary);
+      location.reload();
+    }catch(e){endKeepPreview();await askNotice('Could not clean up the duplicates',[e.message])}
+  };
+  bar.append(cancel,move);
+  document.body.append(bar);
+  cancel.focus();
 }
 $('keepBest')?.addEventListener('click',keepBestCopies);
+// On the window, so it sees the view as it was before Escape leaves an open photo.
+window.addEventListener('keydown',e=>{
+  if(e.key!=='Escape'||!keepLeaving.size||!inResults())return;
+  if(['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)||document.querySelector('dialog[open],.modal-backdrop.open,.menu-panel.open,.date-popover.open,.help-popover.open'))return;
+  if(!$('keepBar')?.querySelector('button:disabled'))endKeepPreview();
+},true);
 
 (function(){
   const form=$('viewerToolbar'),toggle=$('moreFilters'),panel=$('filterPanel');

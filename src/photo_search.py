@@ -56,7 +56,7 @@ from photo_filters import (
 from photo_duplicates import (
     hash_candidates as hash_duplicate_candidates,
     cached_groups, find_exact_duplicate_groups, library_has_identical_file, merge_into_keeper,
-    plan_keep_best, plan_token,
+    one_run, plan_keep_best, plan_token,
 )
 from photo_similar import find_similar_groups
 from person_duplicates import dismiss_pair as dismiss_duplicate_pair, find_possible_duplicates
@@ -3255,7 +3255,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <li><strong>Meaning (AI)</strong> &mdash; semantic search with natural language (requires meaning search)</li>
 <li><strong>Similar photos</strong> &mdash; photos that look alike without being the same file: a resized, recompressed or lightly edited copy, or a burst of near-identical shots. Sets are shown like exact duplicates, with the largest file first. Matching compares the pattern of light and dark in each picture, so a colour and a black-and-white version of the same shot also match, and so can two plain pictures with the same layout. Look through each set before trashing anything; similar is not identical. Videos and RAW files are not compared. A library indexed by an earlier version is fingerprinted on its next scan, which takes a while the first time.</li>
 <li><strong>Needs tags</strong> &mdash; photos that have no tags yet, newest first. Text typed in the search field narrows the list by file or folder name. Folder-derived and hidden tags do not count as tags. The <strong>N need tags</strong> button in the header (for example &ldquo;11 need tags&rdquo;) opens the same list; it is hidden when every photo has tags.</li>
-<li><strong>Exact duplicates</strong> &mdash; photos stored more than once, byte for byte. Each set of copies sits together in the filmstrip, likely original first; a bar separates the sets and each photo is labelled with its place in its set, such as "1 of 2", and shows its folder and file size. Ctrl+click the extra copies, which turn gray, and choose <strong>Trash selected</strong> to move them to the review bin, or choose <strong>Keep best copies</strong> at the top of the page: it shows how many sets and how much space are involved, keeps the photo listed first in each set, and moves the other copies to the review bin, where each can be put back. Ratings, tags, subjects, notes and confirmed people on the other copies, and the tags their folders gave them, are copied onto the photo that stays. The sets are remembered between visits and only recalculated when the library changes. Also in the menu as <strong>Duplicate photos</strong>.</li>
+<li><strong>Exact duplicates</strong> &mdash; photos stored more than once, byte for byte. Each set of copies sits together in the filmstrip, likely original first; a bar separates the sets and each photo is labelled with its place in its set, such as "1 of 2", and shows its folder and file size. Ctrl+click the extra copies, which turn gray, and choose <strong>Trash selected</strong> to move them to the review bin, or choose <strong>Keep best copies</strong> at the top of the page: it turns gray every copy it would move and shows how many there are and how much space they use. Look through them, then choose <strong>Move</strong> to go ahead or <strong>Cancel</strong> to leave everything where it is. The photo listed first in each set stays, and the moved copies go to the review bin, where each can be put back. Ratings, tags, subjects, notes and confirmed people on the other copies, and the tags their folders gave them, are copied onto the photo that stays. The sets are remembered between visits and only recalculated when the library changes. Also in the menu as <strong>Duplicate photos</strong>.</li>
 </ul>
 <h3>Strong matches in Meaning (AI) search</h3>
 <p>A <strong>Meaning (AI)</strong> search lists only the photos that match the description strongly. <strong>Show the rest</strong>, at the end of the results, adds every other photo, closest first. When nothing matches strongly, the page says so and offers the same button. A new search starts with the strong matches again.</p>
@@ -10076,10 +10076,12 @@ class SearchHandler(BaseHTTPRequestHandler):
         with self.db() as con:
             plan = self._keep_best_plan(con, body)
         extras = [extra for entry in plan for extra in entry["extras"]]
+        moving = [extra for entry in one_run(plan, KEEP_BEST_LIMIT) for extra in entry["extras"]]
         self.send_json({
             "sets": len(plan),
             "extras": len(extras),
-            "bytes": sum(extra["size_bytes"] for extra in extras),
+            "move_ids": [extra["id"] for extra in moving],
+            "bytes": sum(extra["size_bytes"] for extra in moving),
             "token": plan_token(plan),
             "limit": KEEP_BEST_LIMIT,
             "examples": plan[:12],
@@ -10103,9 +10105,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                 plan = self._keep_best_plan(con, body)
                 if not token or token != plan_token(plan):
                     raise ValueError("The duplicate sets changed since they were previewed. Preview them again.")
-                for entry in plan:
-                    if binned + len(entry["extras"]) > KEEP_BEST_LIMIT and binned:
-                        break
+                for entry in one_run(plan, KEEP_BEST_LIMIT):
                     extra_ids = [extra["id"] for extra in entry["extras"]]
                     merged = merge_into_keeper(con, entry["keeper"]["id"], extra_ids)
                     if any(merged.values()):

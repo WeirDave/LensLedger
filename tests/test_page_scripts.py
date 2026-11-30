@@ -414,3 +414,70 @@ console.log(JSON.stringify(out));
         self.assertIn("previewPublish(true)", body)
         self.assertNotIn("api(", body)
         self.assertNotIn("innerHTML", body)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed to run the viewer's own script")
+class KeepBestCopiesShowsItsPicksFirst(unittest.TestCase):
+    """Runs the real Keep best copies functions from web/js/viewer.js."""
+
+    SCRIPT = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const between = (from, to) => src.slice(src.indexOf(from), src.indexOf(to));
+const body = between('const keepLeaving', 'function toggleBatchSelect')
+  + between('async function keepBestCopies', "$('keepBest')?.addEventListener");
+const classes = () => { const set = new Set(); return {set, add: c => set.add(c), remove: c => set.delete(c),
+  toggle: (c, on) => on ? set.add(c) : set.delete(c)} };
+const page = [];
+const element = () => ({children: [], classList: classes(), disabled: false,
+  append(...more) { this.children.push(...more) }, setAttribute() {}, focus() {},
+  remove() { page.splice(page.indexOf(this), 1) }});
+const thumbs = [1, 2, 3].map(id => ({dataset: {id: String(id)}, classList: classes()}));
+const document = {createElement: element, querySelectorAll: () => thumbs, body: {append: e => page.push(e)}};
+const fixed = {filmstrip: element(), keepBest: element(), batchBar: element(), batchCount: element()};
+const $ = id => id === 'keepBar' ? page.find(e => e.id === id) : fixed[id];
+const LL = {query: {}}, batchSelected = new Set(), calls = [];
+const setSelecting = () => {};
+const askNotice = async () => true;
+let reloaded = false;
+const location = {reload: () => { reloaded = true }};
+const api = async (url, sent) => {
+  calls.push([url.split('/api/duplicates/')[1], sent.token ?? null]);
+  return url.endsWith('preview') ? {sets: 1, extras: 2, move_ids: [2, 3], bytes: 2048, token: 't'}
+    : {binned: 2, sets: 1, remaining: 0};
+};
+const out = [];
+const look = () => out.push({
+  gray: thumbs.filter(t => t.classList.set.has('leaving')).map(t => Number(t.dataset.id)),
+  bar: !!$('keepBar'), busy: fixed.keepBest.disabled, calls: calls.splice(0), reloaded});
+const button = label => $('keepBar').children.find(c => c.textContent === label);
+eval(body + `
+(async () => {
+  await keepBestCopies(); look();
+  button('Cancel').onclick(); look();
+  await keepBestCopies(); batchSelected.add(1); updateBatchBar(); look();
+  batchSelected.clear();
+  await keepBestCopies(); calls.splice(0); await button('Move 2 copies').onclick(); look();
+  console.log(JSON.stringify(out));
+})();
+`);
+"""
+
+    def test_nothing_moves_until_the_grayed_copies_are_confirmed(self):
+        done = subprocess.run(["node", "-e", self.SCRIPT, str(WEB_JS / "viewer.js")],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        shown, cancelled, selected, moved = json.loads(done.stdout)
+        self.assertEqual(shown, {"gray": [2, 3], "bar": True, "busy": True,
+                                 "calls": [["keep-best/preview", None]], "reloaded": False})
+        self.assertEqual(cancelled, {"gray": [], "bar": False, "busy": False,
+                                     "calls": [], "reloaded": False})
+        self.assertEqual((selected["gray"], selected["bar"], selected["busy"]), ([], False, False),
+                         "choosing photos by hand drops the preview")
+        self.assertEqual(moved["calls"], [["keep-best", "t"]])
+        self.assertTrue(moved["reloaded"])
+
+    def test_thumbnails_loaded_later_are_grayed_too(self):
+        source = script("viewer.js")
+        build = source[source.index("function buildThumb("):source.index("let filmstripPage")]
+        self.assertIn("keepLeaving.has(Number(item.id))", build)
