@@ -6,6 +6,12 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.69.2 — 2026-11-29
+
+- A photo whose write did not finish was checked by LensLedger and written automatically when its picture was intact or no safety copy was left to put back.
+- A cut-off write that could not be confirmed offered **Open photo**, **Keep the photo as it is** and **Put back the safety copy** beside the photo on the Publish photos page.
+- Other photos listed as not written gained a **Try again** button.
+
 ## 1.69.1 — 2026-11-29
 
 - Photos at the top level of a library no longer showed a folder tag that was only "." under **Event / folder tags**, and the tag already saved for them was removed.

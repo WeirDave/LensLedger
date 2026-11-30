@@ -36,7 +36,9 @@ main{padding:18px 20px 60px;max-width:1200px}
 .write-tags-failed{border-color:var(--danger)}
 .write-tags-failed h4{color:var(--danger)}
 .write-tags-fallback h4,.write-tags-partial h4,.write-tags-skipped h4{color:var(--accent)}
-.write-tags-group .repair-btn{margin-top:6px;display:block}
+.failure-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:6px}
+.failure-actions button{font-size:12px;padding:5px 12px}
+.failure-actions a{font-size:12px;font-weight:650;color:var(--accent)}
 .write-tags-more{margin:8px 0 0;font-size:12px;color:var(--text-secondary)}
 .queue-status{margin:0 0 12px;font-size:14px;font-weight:600;color:var(--text-secondary)}
 .queue-status[hidden]{display:none}

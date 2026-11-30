@@ -431,9 +431,11 @@ class CleaningUpPhotos(test_auto_write.AutoWriteTestCase):
 
         waiting = self.photo_search.interrupted_publications(self.database)
         self.assertEqual([item["path"] for item in waiting], [self.photo.name])
+        # The write never reached the photo, so the next check clears it.
         job = self.check()
-        self.assertIn("cut off part way", job["skipped"][0]["error"])
-        self.assertEqual(job["items"], [])
+        self.assertEqual(job["skipped"], [])
+        self.assertEqual(len(job["items"]), 1)
+        self.assertEqual(self.photo_search.interrupted_publications(self.database), [])
 
     def test_a_missing_photo_is_listed_as_skipped(self):
         self.damage()

@@ -238,13 +238,13 @@ async function refreshPhotoBackups() {
     const heading = document.createElement('p');
     heading.className = 'interrupted-heading';
     heading.textContent = interrupted.length === 1
-      ? 'One photo was being written when LensLedger stopped:'
-      : `${interrupted.length.toLocaleString()} photos were being written when LensLedger stopped:`;
+      ? 'A write to one photo did not finish:'
+      : `Writes to ${interrupted.length.toLocaleString()} photos did not finish:`;
     const explain = document.createElement('p');
     explain.className = 'interrupted-explain';
-    explain.textContent = 'Each photo is written in a single step, so it is either fully written or '
-      + 'still as it was. Keeping them as they are is usually right. Put back the originals to undo '
-      + 'these writes from the safety copies taken just before them.';
+    explain.textContent = 'LensLedger could not confirm these are intact, so open each one before '
+      + 'choosing. Put back the originals to undo these writes from the safety copies taken just '
+      + 'before them. To choose one photo at a time, use the Publish photos page.';
     const list = document.createElement('ul');
     interrupted.slice(0, 20).forEach(item => {
       const row = document.createElement('li');

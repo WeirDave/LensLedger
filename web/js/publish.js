@@ -167,7 +167,70 @@ function repairButton(path, why, repaired) {
   return btn;
 }
 
-function fileReport(title, className, items, repaired) {
+function actionButton(label, onClick) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'secondary';
+  btn.textContent = label;
+  btn.onclick = () => onClick(btn);
+  return btn;
+}
+
+function actionRow(...controls) {
+  const row = document.createElement('div');
+  row.className = 'failure-actions';
+  row.append(...controls);
+  return row;
+}
+
+// The choice for a photo whose write did not finish.
+function cutOffActions(item, why) {
+  const open = document.createElement('a');
+  open.href = '/media?id=' + item.asset_id;
+  open.target = '_blank';
+  open.rel = 'noopener';
+  open.textContent = 'Open photo';
+  const actions = actionRow(open);
+  const settle = async action => {
+    if (action === 'restore' && !await askConfirm('Put back the safety copy?', [
+      'This replaces ' + item.path + ' with the copy made just before the write that was cut off.',
+      'The changes LensLedger was writing will not be in the photo.',
+    ], 'Put back the safety copy', false)) return;
+    const buttons = actions.querySelectorAll('button');
+    buttons.forEach(b => { b.disabled = true; });
+    try {
+      const result = await api('/api/publish/interrupted', { action, id: item.asset_id });
+      if (result.failed.length) throw new Error(result.failed[0].error);
+      why.textContent = ' — ' + result.message;
+      actions.remove();
+    } catch (e) {
+      why.textContent = ' — ' + e.message;
+      buttons.forEach(b => { b.disabled = false; });
+    }
+  };
+  actions.append(actionButton('Keep the photo as it is', () => settle('keep')));
+  if (item.can_restore) {
+    actions.append(actionButton('Put back the safety copy', () => settle('restore')));
+  }
+  return actions;
+}
+
+function retryButton(item, why) {
+  return actionButton('Try again', async btn => {
+    btn.disabled = true;
+    btn.textContent = 'Trying again…';
+    try {
+      await api('/api/write-queue/retry', { id: item.asset_id });
+      why.textContent = ' — waiting to be written.';
+    } catch (e) {
+      why.textContent = ' — ' + e.message;
+      btn.textContent = 'Try again';
+      btn.disabled = false;
+    }
+  });
+}
+
+function fileReport(title, className, items, repaired, canRetry) {
   if (!items || !items.length) return null;
   const box = document.createElement('div');
   box.className = 'write-tags-group ' + className;
@@ -186,7 +249,11 @@ function fileReport(title, className, items, repaired) {
     row.append(name, why);
     const hint = failureHint(item);
     if (hint) row.append(hint);
-    if (item.repairable === true) row.append(repairButton(item.path, why, repaired));
+    const controls = [];
+    if (item.repairable === true) controls.push(repairButton(item.path, why, repaired));
+    if (canRetry && !item.unfinished) controls.push(retryButton(item, why));
+    if (controls.length) row.append(actionRow(...controls));
+    if (item.unfinished) row.append(cutOffActions(item, why));
     list.append(row);
   });
   box.append(list);
@@ -359,7 +426,7 @@ function renderQueue(queue) {
     shownFailures = key;
     const box = $('notWritten');
     const group = fileReport('{n} photos could not be written automatically', 'write-tags-failed',
-      queue.failures, queue.auto ? 'It will be written shortly.' : '');
+      queue.failures, queue.auto ? 'It will be written shortly.' : '', queue.auto);
     // The list carries only the first photos; the heading and the note under
     // it count them all.
     if (group && queue.failed > queue.failures.length) {

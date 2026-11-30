@@ -17,6 +17,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from pathlib import Path
 from typing import Callable, Iterable
 
 from publish_failures import explain_failure
@@ -146,7 +147,22 @@ def failures(con: sqlite3.Connection, limit: int = 200) -> list[dict]:
     return [{
         "asset_id": int(row["asset_id"]), "path": row["relative_path"], "error": row["error"],
         **explain_failure(row["error"], row["relative_path"]),
+        **cut_off_state(con, int(row["asset_id"])),
     } for row in rows]
+
+
+def cut_off_state(con: sqlite3.Connection, asset_id: int) -> dict:
+    """What to add to a listed failure when an unfinished write is behind it:
+    the person chooses what to keep, so Repair and the usual hints do not apply."""
+    row = con.execute(
+        """SELECT backup_path FROM metadata_publications
+           WHERE asset_id=? AND completed_at IS NULL AND restored_at IS NULL
+           ORDER BY id DESC LIMIT 1""", (asset_id,)
+    ).fetchone()
+    if not row:
+        return {}
+    return {"unfinished": True, "can_restore": Path(row[0]).is_file(),
+            "hint": "", "repairable": False}
 
 
 # ---------------------------------------------------- what a write has to undo

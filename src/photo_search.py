@@ -996,6 +996,87 @@ def _settle_interrupted_moves(database) -> None:
         console_log(f"Review Bin: {line}")
 
 
+_CUT_OFF = "A write to this photo was cut off, and "
+
+
+def settle_unfinished_write(con, root: Path, record) -> str:
+    """Close the record of a write that never recorded finishing, when there is
+    nothing for the person to decide. Returns "" when it is closed, otherwise
+    what stops LensLedger from closing it. The caller holds photo_file_lock."""
+    photo = Path(root) / record["relative_path"]
+    copy = Path(record["backup_path"])
+    try:
+        if copy.is_file():
+            if not photo.is_file():
+                return _CUT_OFF + ("the photo is no longer in its folder. Put back the safety "
+                                   "copy to return it.")
+            if is_cloud_placeholder(photo.stat(), photo):
+                return _CUT_OFF + ("the photo is stored online only, so LensLedger cannot check "
+                                   "it. Make it available offline and open it, then choose below.")
+            if metadata_backups.file_digest(photo) == metadata_backups.file_digest(copy):
+                # The write never reached the photo.
+                con.execute("DELETE FROM metadata_publications WHERE id=?", (record["id"],))
+                return ""
+            if _pixel_hash(photo) != _pixel_hash(copy):
+                return _CUT_OFF + ("the picture no longer matches the safety copy made just "
+                                   "before. Open the photo: keep it if it looks right, otherwise "
+                                   "put back the safety copy.")
+        elif not copy.resolve().is_relative_to(metadata_backup_root().resolve()):
+            # A copy kept somewhere else, such as by another computer sharing
+            # this library, may still exist there.
+            return _CUT_OFF + ("its safety copy is not on this computer. Open the photo and, if "
+                               "it looks right, keep it.")
+    except Exception as exc:
+        return _CUT_OFF + (f"LensLedger could not check the picture ({exc}). Open the photo, "
+                           "then choose below.")
+    # written_digest stays empty, so restoring over this photo asks first.
+    con.execute("UPDATE metadata_publications SET completed_at=? WHERE id=?",
+                (utc_now(), record["id"]))
+    return ""
+
+
+def settle_unfinished_writes_of(con, root: Path, asset_id: int) -> str:
+    """settle_unfinished_write for each of one photo's. Returns the first reason
+    one is left open, or ""."""
+    reasons = [settle_unfinished_write(con, root, record) for record in con.execute(
+        """SELECT * FROM metadata_publications
+           WHERE asset_id=? AND completed_at IS NULL AND restored_at IS NULL ORDER BY id""",
+        (asset_id,),
+    ).fetchall()]
+    return next((reason for reason in reasons if reason), "")
+
+
+def _settle_unfinished_writes(database, root) -> None:
+    """Close every unfinished write that needs no decision, and list the rest
+    as not written, where they can be decided."""
+    database = Path(database)
+    if not database.is_file():
+        return
+    try:
+        # No write is in progress while this is held.
+        with SearchHandler.photo_file_lock:
+            with connect(database) as con:
+                rows = con.execute(
+                    """SELECT DISTINCT asset_id, relative_path FROM metadata_publications
+                       WHERE completed_at IS NULL AND restored_at IS NULL
+                             AND asset_id IS NOT NULL"""
+                ).fetchall()
+                for row in rows:
+                    asset_id = int(row["asset_id"])
+                    reason = settle_unfinished_writes_of(con, root, asset_id)
+                    queued = tag_queue.token_for(con, asset_id)
+                    # A photo already waiting or listed starts again.
+                    if queued or reason:
+                        tag_queue.add(con, [asset_id])
+                    if reason:
+                        tag_queue.note_failure(con, asset_id, reason)
+                    con.commit()
+                    console_log(f"Unfinished write: {row['relative_path']} — "
+                                f"{reason or 'checked and cleared'}")
+    except (OSError, sqlite3.Error) as exc:
+        console_log(f"Unfinished writes could not be checked — {exc}")
+
+
 def _keep_backups_current(handler_class) -> None:
     """Looks every hour, so a LensLedger left running still gets daily copies."""
     while True:
@@ -1009,6 +1090,7 @@ def _run_library_scan_job(handler_class, root, database, started_at):
     _take_due_backup(database)
     # Before the scan: a photo missing from its place would be taken for deleted.
     _settle_interrupted_moves(database)
+    _settle_unfinished_writes(database, root)
     try:
         _lib_started_logged = False
         _lib_last_log_time = time.monotonic()
@@ -1179,6 +1261,7 @@ ACTION_LABELS = {
     "/api/publish/restore": "Restore a photo from its safety copy",
     "/api/publish/interrupted": "Settle interrupted photo writes",
     "/api/publish/repair": "Repair a photo",
+    "/api/write-queue/retry": "Try writing a photo again",
     "/api/garbled-keywords/check": "Check photos for garbled keywords",
     "/api/garbled-keywords/remove": "Remove garbled keywords",
     "/api/garbled-keywords/cancel": "Garbled keywords — stop requested",
@@ -2802,6 +2885,8 @@ class SearchHandler(BaseHTTPRequestHandler):
             return self.settle_interrupted_writes(body)
         if route == "/api/publish/repair":
             return self.repair_image(body)
+        if route == "/api/write-queue/retry":
+            return self.retry_write(body)
         if route == "/api/library/browse":
             return self.browse_library(body)
         if route == "/api/library/add":
@@ -3454,7 +3539,8 @@ class SearchHandler(BaseHTTPRequestHandler):
 <li>Changes are saved at once and photos are written one at a time in the background, so naming many faces does not hold up the page. Anything still waiting is written the next time LensLedger runs.</li>
 <li>Writing waits while the photo folder is being scanned and while <strong>Write outstanding tags</strong> is running. It carries on during text recognition, meaning search and face detection.</li>
 <li>A photo that another program has open is tried again after 30 seconds, 2 minutes and 10 minutes.</li>
-<li>A photo that could not be written is counted in a <strong>not written</strong> badge in the top bar and listed on the <a href="/publish">Publish photos</a> page with the reason. <strong>Write outstanding tags</strong> tries it again.</li>
+<li>A photo that could not be written is counted in a <strong>not written</strong> badge in the top bar and listed on the <a href="/publish">Publish photos</a> page with the reason. <strong>Try again</strong> beside it, or <strong>Write outstanding tags</strong>, tries it again.</li>
+<li>If a write is cut off, LensLedger checks the photo and carries on by itself when the picture is intact. If it cannot confirm that, the photo is listed with <strong>Open photo</strong>, <strong>Keep the photo as it is</strong> and, where a safety copy exists, <strong>Put back the safety copy</strong>.</li>
 <li>Each write rewrites the photo file, so a library kept in a cloud folder uploads that photo again. Sidecar files are small and leave the photo untouched.</li>
 <li><strong>Undo</strong> in People review writes the corrected names. A name the write took out of the photo is put back.</li>
 </ul>
@@ -5669,18 +5755,20 @@ class SearchHandler(BaseHTTPRequestHandler):
         return kept
 
     def settle_interrupted_writes(self, body):
-        """The two answers to "N photos were being written when LensLedger
-        stopped": keep every photo as it is now, or put each one back from
-        the safety copy taken just before the write."""
+        """The two answers to a write that did not finish: keep the photo as it
+        is now, or put it back from the safety copy taken just before the write.
+        With an "id", for that photo; without, for every such photo."""
         choice = str(body.get("action", ""))
         if choice not in ("keep", "restore"):
             raise ValueError("Choose keep or restore")
+        only = int(body["id"]) if body.get("id") is not None else None
         now = utc_now()
         restored, kept, failed = 0, 0, []
         with self.db() as con:
             rows = con.execute(
                 """SELECT * FROM metadata_publications
-                   WHERE completed_at IS NULL AND restored_at IS NULL ORDER BY id"""
+                   WHERE completed_at IS NULL AND restored_at IS NULL
+                         AND (?1 IS NULL OR asset_id=?1) ORDER BY id""", (only,)
             ).fetchall()
             for record in rows:
                 if choice == "restore":
@@ -5695,13 +5783,17 @@ class SearchHandler(BaseHTTPRequestHandler):
                 con.execute("UPDATE metadata_publications SET completed_at=? WHERE id=?", (now, record["id"]))
                 kept += 1
                 if record["asset_id"] and tag_queue.token_for(con, int(record["asset_id"])):
-                    self._queue_writes(con, [record["asset_id"]])
+                    # Even with automatic writing off, so the photo leaves the
+                    # "not written" list.
+                    tag_queue.add(con, [record["asset_id"]])
+        if kept and SearchHandler.tag_writer:
+            SearchHandler.tag_writer.wake()
         if choice == "restore":
             message = f"Put back {restored:,} photo{'s' if restored != 1 else ''} from the safety copies."
             if failed:
                 message += f" {len(failed):,} could not be put back; they are still listed."
         else:
-            message = f"Kept {kept:,} photo{'s' if kept != 1 else ''} as they are."
+            message = f"Kept {kept:,} photo{'s' if kept != 1 else ''} as {'it is' if kept == 1 else 'they are'}."
         console_log(f"Interrupted writes: {message}")
         self.send_json({"ok": True, "restored": restored, "kept": kept, "failed": failed, "message": message})
 
@@ -6415,9 +6507,11 @@ class SearchHandler(BaseHTTPRequestHandler):
                     action.note(f"{relative} — {note}")
                 sidecars_removed += outcome["sidecars_removed"]
                 if error:
+                    with self.db() as con:
+                        cut_off = tag_queue.cut_off_state(con, int(asset_id))
                     failed.append({"asset_id": asset_id, "path": relative,
                                    "reason": error, "error": error,
-                                   **explain_failure(error, relative)})
+                                   **explain_failure(error, relative), **cut_off})
                     action.failure(relative, error)
                 elif outcome["status"] == "written":
                     written += 1
@@ -6518,6 +6612,12 @@ class SearchHandler(BaseHTTPRequestHandler):
     def _write_photo_tags(self, con, asset_id: int, write_mode: str, settings: dict, keep: bool,
                           outcome: dict) -> Path | None:
         """The body of _write_one_photo. Returns a safety copy no longer needed."""
+        # Writing over an unfinished write that may have damaged the photo would
+        # take the safety copy of the damage.
+        cut_off = settle_unfinished_writes_of(con, self.library_root, asset_id)
+        con.commit()
+        if cut_off:
+            raise ValueError(cut_off)
         token = tag_queue.token_for(con, asset_id)
         asset = self.get_active_asset(con, asset_id)
         relative = outcome["path"] = asset["relative_path"]
@@ -6680,18 +6780,8 @@ class SearchHandler(BaseHTTPRequestHandler):
                 return
             asset_id, token = int(due["asset_id"]), due["token"]
             relative = self.get_active_asset(con, asset_id)["relative_path"]
-            cut_off = con.execute(
-                """SELECT 1 FROM metadata_publications
-                   WHERE asset_id=? AND completed_at IS NULL AND restored_at IS NULL""",
-                (asset_id,),
-            ).fetchone()
         outcome = self._new_outcome(relative)
         try:
-            if cut_off:
-                # Writing again would take the safety copy of whatever the
-                # earlier write left behind.
-                raise ValueError("An earlier write to this photo was cut off part way. "
-                                 "Settle it on the Scan your photos page, then try again.")
             self._write_one_photo(asset_id, "", publish_write_settings(), keep_write_copies(), outcome)
             reason = outcome["reason"] if outcome["status"] == "blocked" else ""
         except Exception as exc:
@@ -6738,6 +6828,14 @@ class SearchHandler(BaseHTTPRequestHandler):
         if answer["auto"] and answer["waiting"]:
             answer["paused"] = self._auto_write_pause()
         self.send_json(answer)
+
+    def retry_write(self, body):
+        """Try a photo listed as not written again."""
+        asset_id = int(body["id"])
+        with self.db() as con:
+            self.get_active_asset(con, asset_id)
+            self._queue_writes(con, [asset_id])
+        self.send_json({"ok": True})
 
     # ------------------------------------------------------- garbled keywords
     def garbled_keywords_status(self, params):
@@ -6998,12 +7096,9 @@ class SearchHandler(BaseHTTPRequestHandler):
             raise ValueError("The file is no longer on disk")
         if is_cloud_placeholder(path.stat(), path):
             raise ValueError("The file is stored online only and is not on this computer")
-        if con.execute(
-                """SELECT 1 FROM metadata_publications
-                   WHERE asset_id=? AND completed_at IS NULL AND restored_at IS NULL""",
-                (asset_id,)).fetchone():
-            raise ValueError("An earlier write to this photo was cut off part way. "
-                             "Settle it on the Scan your photos page, then check again.")
+        cut_off = settle_unfinished_writes_of(con, self.library_root, asset_id)
+        if cut_off:
+            raise ValueError(f"{cut_off} The choice is on the Scan your photos page.")
         values = _exiftool_values(path)
         values.pop("SourceFile", None)
         fields = {field: self._values_as_stored(values.get(field))
@@ -10709,6 +10804,8 @@ def main():
         raise SystemExit(
             f"LensLedger could not start: port {args.port} is in use, probably by another "
             f"copy of LensLedger. Close it, or open {url} ({exc})") from None
+    # Only once the port is ours, so another running copy's write is left alone.
+    _settle_unfinished_writes(database, root)
     settings = load_settings()
     watch_cfg = settings.get("watch", {})
     watcher = FolderWatcher(
