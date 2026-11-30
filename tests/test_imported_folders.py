@@ -193,6 +193,7 @@ class RenameTests(ImportedFolderCase):
         self.execute("INSERT INTO asset_annotations VALUES (?, 'Sandcastle', 'summer')", (self.old_rel,))
         self.execute("INSERT INTO asset_tag_exclusions(relative_path, tag) VALUES (?, 'hidden')", (self.old_rel,))
         self.execute("INSERT INTO folder_tags VALUES ('2026/2026_03_14', 'Added by hand')")
+        self.execute("INSERT INTO folder_tag_removals VALUES ('2026/2026_03_14', 'Day')")
 
         target = self.rename(self.old, "2026_03_14 - Beach day")
 
@@ -211,6 +212,8 @@ class RenameTests(ImportedFolderCase):
         self.assertIn("Beach", names)
         self.assertNotIn("2026_03_14", names)
         self.assertEqual(self.query("SELECT 1 FROM folder_tags WHERE folder='2026/2026_03_14'"), [])
+        self.assertEqual(self.query("SELECT folder, tag FROM folder_tag_removals"),
+                         [("2026/2026_03_14 - Beach day", "Day")])
         tags = {row[0] for row in self.query(
             "SELECT t.name FROM asset_tags a JOIN tags t ON t.id=a.tag_id WHERE a.asset_id=?", (asset_id,))}
         self.assertTrue({"Added by hand", "Beach"} <= tags)

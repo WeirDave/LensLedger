@@ -94,7 +94,7 @@ def read_embedded_metadata(path: Path) -> dict[str, object]:
     capture: dict[str, str] = {}
     gps_link = ""
     osm_link = ""
-    if path.suffix.lower() not in {".jpg", ".jpeg", ".tif", ".tiff", ".png", ".webp"}:
+    if path.suffix.lower() not in {".jpg", ".jpeg", ".heic", ".heif", ".tif", ".tiff", ".png", ".webp"}:
         return {"descriptive": [], "capture": [], "description": ""}
     try:
         with Image.open(path) as image:
@@ -156,7 +156,8 @@ def read_embedded_metadata(path: Path) -> dict[str, object]:
                 values = keywords if isinstance(keywords, list) else [keywords]
                 descriptive["Embedded keywords"] = ", ".join(_text_value(item) for item in values if _text_value(item))
             descriptive.update(_xmp_fields(image))
-    except (OSError, ValueError):
+    # Pillow reports a damaged EXIF header as SyntaxError.
+    except (OSError, SyntaxError, ValueError):
         pass
     return {
         "descriptive": [{"label": label, "value": value} for label, value in descriptive.items()],

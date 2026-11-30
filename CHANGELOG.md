@@ -6,6 +6,14 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.67.0 — 2026-11-29
+
+- A description already in a photo appeared above the **Description** box as a highlighted entry, with **Edit** and a × that removed it after **Preview & publish**.
+- An empty **Description** box left the photo's description as it was.
+- Added a box and an **Add to folder** button under **Event / folder tags**, and removed the **Add to** menu under **Photo tags**.
+- The × on a folder tag removed it from **Only this photo** or from **Every photo in this folder**, and later scans did not add it back.
+- Fixed HEIC and HEIF photos showing no location, description or capture details in the side panel.
+
 ## 1.66.4 — 2026-11-29
 
 - Restarting while photos were waiting for automatic tag writing showed a warning first, with **Stop and restart** to go ahead.

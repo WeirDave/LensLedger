@@ -262,7 +262,7 @@ A short phrase describing the main thing in the photo (e.g. "Golden Gate Bridge 
 
 ### Photo tags
 
-Comma-separated searchable tags for other visible things in the photo (e.g. "bridge, fog, bay, cars"). Type them in the **Add tags** box and choose **This photo** in the **Add to** menu below it. Stored as IPTC/XMP Keywords when published.
+Comma-separated searchable tags for other visible things in the photo (e.g. "bridge, fog, bay, cars"). Type them in the box under **Photo tags** and click **Add tags**. Stored as IPTC/XMP Keywords when published.
 
 ### People in this photo
 
@@ -274,7 +274,7 @@ Shows confirmed people and face-recognition suggestions. You can:
 
 ### Event / folder tags
 
-Reusable tags applied to every photo in the same folder (e.g. "Christmas 2025", "Beach vacation"). To add one, type it in the **Add tags** box and choose **Every photo in this folder** in the **Add to** menu; the menu returns to **This photo** afterward. Useful for providing shared context.
+Reusable tags applied to every photo in the same folder (e.g. "Christmas 2025", "Beach vacation"). To add one, type it in the box under **Event / folder tags** and click **Add to folder**. The × on a folder tag asks whether to remove it from **Only this photo** or from **Every photo in this folder**. A tag removed from the folder stays removed, even if the folder's name suggests it. To change a tag, remove it and add the new wording. Useful for providing shared context.
 
 ### Capture details
 
@@ -397,9 +397,9 @@ Publishing writes your subjects, people, tags, and descriptions back into the ph
 3. Review the before/after comparison showing exactly what will change
 4. Click **Publish** to write the metadata
 
-The title comes from the photo's subject and the caption from the **Description** box. A photo with no subject keeps a title that a camera or another program put in it. Emptying a caption shown in the **Description** box removes it from the photo; a caption from another program that the box did not show stays.
+The title comes from the photo's subject and the caption from the **Description** box. A photo with no subject keeps a title that a camera or another program put in it. A description the photo holds is shown above the **Description** box. **Edit** copies it into the box to change it, and its × removes it from the photo after the same preview. A caption from another program that is not shown there stays.
 
-Text typed in the **Description** box reaches the photo only through **Preview & publish**. Until then the browser keeps it, and a note under the box says it is not written yet. It is still there after a tag, subject or person change, after moving to another photo, and after reloading the page.
+Text typed in the **Description** box reaches the photo only through **Preview & publish**. An empty box leaves the photo's description as it is. Until then the browser keeps the text, and a note under the box says it is not written yet. It is still there after a tag, subject or person change, after moving to another photo, and after reloading the page.
 
 ### Automatic writing
 

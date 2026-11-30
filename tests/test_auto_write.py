@@ -8,6 +8,7 @@ import sqlite3
 import threading
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -133,6 +134,87 @@ class PhotosThatCouldNotBeRead(AutoWriteTestCase):
             self.json_response(self.get(f"/api/asset?id={self.asset_id}"))
 
         self.assertEqual(self.stored_keywords(), ["From another program"])
+
+
+class RemovingAFolderTag(AutoWriteTestCase):
+    def panel(self):
+        detail = self.json_response(self.get(f"/api/asset?id={self.asset_id}"))
+        return {key: sorted(tag["name"] for tag in detail[key] if tag["name"] != ".")
+                for key in ("image_tags", "context_tags")}
+
+    def folder_tags_on_record(self, folder):
+        return sorted({row[0] for row in self.sql(
+            """SELECT t.name FROM asset_tags at JOIN tags t ON t.id=at.tag_id
+               JOIN assets a ON a.id=at.asset_id WHERE a.folder=? AND at.source='folder_rule'""", folder)})
+
+    def test_it_leaves_the_folder_and_the_saved_file_and_can_be_added_again(self):
+        self.send("/api/folder-tag/add", id=self.asset_id, tag="Regatta, Harbour")
+        self.write_queued()
+        self.assertIn("Regatta", self.in_file(KEYWORDS))
+
+        self.send("/api/folder-tag/remove", id=self.asset_id, tag="regatta")
+
+        # The file still holds the word until it is written, and it must not
+        # come back as a photo tag meanwhile.
+        self.assertEqual(self.panel(), {"image_tags": [], "context_tags": ["Harbour"]})
+        self.write_queued()
+        self.assertNotIn("Regatta", self.in_file(KEYWORDS))
+        self.assertIn("Harbour", self.in_file(KEYWORDS))
+        self.scan()
+        self.assertEqual(self.panel(), {"image_tags": [], "context_tags": ["Harbour"]})
+
+        self.send("/api/folder-tag/add", id=self.asset_id, tag="Regatta")
+        self.write_queued()
+
+        self.assertEqual(self.panel()["context_tags"], ["Harbour", "Regatta"])
+        self.assertIn("Regatta", self.in_file(KEYWORDS))
+        self.assertEqual(self.sql("SELECT * FROM folder_tag_removals"), [])
+
+    def test_the_photos_own_tag_of_the_same_name_stays(self):
+        self.send("/api/tag/add", id=self.asset_id, tag="Regatta")
+        self.send("/api/folder-tag/add", id=self.asset_id, tag="Regatta")
+        self.write_queued()
+
+        self.send("/api/folder-tag/remove", id=self.asset_id, tag="Regatta")
+        self.write_queued()
+
+        self.assertEqual(self.panel(), {"image_tags": ["Regatta"], "context_tags": []})
+        self.assertIn("Regatta", self.in_file(KEYWORDS))
+
+    def test_a_person_of_the_same_name_stays_in_the_file(self):
+        self.send("/api/person/add", id=self.asset_id, name="Marta Quill")
+        self.send("/api/folder-tag/add", id=self.asset_id, tag="Marta Quill")
+        self.write_queued()
+
+        self.send("/api/folder-tag/remove", id=self.asset_id, tag="Marta Quill")
+        self.write_queued()
+
+        self.assertEqual(self.in_file(PEOPLE), ["Marta Quill"])
+
+    def test_a_scan_does_not_read_a_removed_tag_back_out_of_the_folder_name(self):
+        folder = "2026/2026_07_04 - Boat and Fireworks"
+        (self.library / folder).mkdir(parents=True)
+        Image.new("RGB", (32, 24), (200, 60, 20)).save(self.library / folder / "first.jpg")
+        self.scan()
+        first = self.sql("SELECT id FROM assets WHERE folder=?", folder)[0][0]
+        inferred = self.folder_tags_on_record(folder)
+        self.assertTrue(inferred, "the folder name suggests tags")
+
+        for name in inferred:
+            self.send("/api/folder-tag/remove", id=first, tag=name)
+        Image.new("RGB", (32, 24), (20, 200, 60)).save(self.library / folder / "second.jpg")
+        self.scan()
+
+        self.assertEqual(self.folder_tags_on_record(folder), [])
+        self.assertEqual(self.sql("SELECT * FROM folder_tags WHERE folder=?", folder), [])
+
+    def test_a_tag_the_folder_does_not_have_is_refused(self):
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            self.send("/api/folder-tag/remove", id=self.asset_id, tag="Regatta")
+
+        self.assertEqual(refused.exception.code, 400)
+        refused.exception.close()
+        self.assertEqual(self.sql("SELECT * FROM folder_tag_removals"), [])
 
 
 class WhatGetsQueuedAndWritten(AutoWriteTestCase):
@@ -618,6 +700,26 @@ class PreviewAndPublishKeepsOtherText(AutoWriteTestCase):
 
         self.assertEqual(self.text_in_file(self.CAPTION_FIELDS), [None] * 3)
         self.assertEqual(self.text_in_file(self.TITLE_FIELDS), [self.TITLE] * 3)
+
+    def test_a_heic_photos_description_is_shown_published_and_removed(self):
+        photo = self.library / "2026-08-12 shore.heic"
+        Image.new("RGB", (64, 48), "navy").save(photo)
+        self.scan()
+        asset_id = self.sql("SELECT id FROM assets WHERE relative_path=?", photo.name)[0][0]
+
+        def shown():
+            detail = self.json_response(self.get(f"/api/asset?id={asset_id}"))
+            return detail["embedded_metadata"]["description"]
+
+        self.publish(self.CAPTION, asset_id)
+        self.assertEqual(shown(), self.CAPTION)
+
+        self.publish("", asset_id)
+
+        self.assertEqual(shown(), "")
+        values = self.photo_search._exiftool_values(photo)
+        self.assertEqual([values.get(field) for field in ("IFD0:ImageDescription", "XMP-dc:Description")],
+                         [None, None])
 
     def test_a_caption_the_box_could_not_show_stays(self):
         photo = self.library / "2026-08-11 drawing.png"

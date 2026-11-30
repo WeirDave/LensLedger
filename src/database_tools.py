@@ -9,8 +9,8 @@ import sqlite3
 from pathlib import Path
 
 from app_paths import database_backup_root, libraries_root
-from generate_historical_folder_tags import infer_tags
-from photo_index import SCHEMA_VERSION, connect, rebuild_search_row, rewrite_search_table, set_source_tags
+from photo_index import (SCHEMA_VERSION, connect, inferred_folder_tags, rebuild_search_row,
+                         rewrite_search_table, set_source_tags)
 
 
 def default_db() -> Path:
@@ -137,7 +137,7 @@ def backfill_folder_tags(path: Path) -> int:
         tagged_folders = 0
         tagged_assets = 0
         for folder in folders:
-            inferred = infer_tags(folder)
+            inferred = inferred_folder_tags(con, folder)
             if not inferred:
                 continue
             for tag in inferred:

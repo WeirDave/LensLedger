@@ -50,7 +50,7 @@ MEDIA_EXTENSIONS = {
 RAW_EXTENSIONS = {".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".raf"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".wmv", ".mpg", ".mpeg", ".mkv"}
 IMAGE_EXTENSIONS = MEDIA_EXTENSIONS - VIDEO_EXTENSIONS - RAW_EXTENSIONS
-SCHEMA_VERSION = 31
+SCHEMA_VERSION = 32
 # A database numbered below this has its search table rewritten when it is
 # opened. Versions before 29 let SQLite choose each row's rowid, which has to be
 # the photo's id so that one row can be found without reading the whole table.
@@ -193,6 +193,14 @@ CREATE TABLE IF NOT EXISTS text_data (
 );
 
 CREATE TABLE IF NOT EXISTS folder_tags (
+    folder TEXT NOT NULL,
+    tag TEXT NOT NULL COLLATE NOCASE,
+    PRIMARY KEY (folder, tag)
+);
+
+-- Tags taken off a folder, so a later scan does not read them out of the
+-- folder's name and put them back.
+CREATE TABLE IF NOT EXISTS folder_tag_removals (
     folder TEXT NOT NULL,
     tag TEXT NOT NULL COLLATE NOCASE,
     PRIMARY KEY (folder, tag)
@@ -1342,6 +1350,13 @@ def delete_search_rows(con: sqlite3.Connection, asset_ids: list[int]) -> None:
     con.executemany("DELETE FROM search_fts WHERE rowid=?", [(asset_id,) for asset_id in asset_ids])
 
 
+def inferred_folder_tags(con: sqlite3.Connection, folder: str) -> list[str]:
+    """The tags a folder's name suggests, less any taken off that folder."""
+    removed = {row[0].casefold() for row in con.execute(
+        "SELECT tag FROM folder_tag_removals WHERE folder=?", (folder,))}
+    return [name for name in infer_tags(folder) if name.casefold() not in removed]
+
+
 def rebuild_search_row(con: sqlite3.Connection, asset_id: int) -> None:
     """Write the photo's row in the search table, replacing the one it has."""
     delete_search_rows(con, [asset_id])
@@ -1464,7 +1479,7 @@ def _index_file(con: sqlite3.Connection, path: Path, rel: Path, stat: os.stat_re
         store_facets(con, asset_id, path, facets)
     folder_names = [r[0] for r in con.execute("SELECT tag FROM folder_tags WHERE folder = ?", (folder,))]
     if not folder_names:
-        inferred = infer_tags(folder)
+        inferred = inferred_folder_tags(con, folder)
         if inferred:
             for tag in inferred:
                 con.execute("INSERT OR IGNORE INTO folder_tags(folder, tag) VALUES (?, ?)", (folder, tag))
@@ -1854,7 +1869,7 @@ def scan_library(
                     "SELECT tag FROM folder_tags WHERE folder=?", (new_folder,)
                 )]
                 if not folder_names:
-                    inferred = infer_tags(new_folder)
+                    inferred = inferred_folder_tags(con, new_folder)
                     if inferred:
                         for tag in inferred:
                             con.execute("INSERT OR IGNORE INTO folder_tags(folder,tag) VALUES(?,?)", (new_folder, tag))

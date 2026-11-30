@@ -1207,6 +1207,7 @@ ACTION_LABELS = {
     "/api/tag/remove": "Remove a tag",
     "/api/tag/restore": "Restore a tag",
     "/api/folder-tag/add": "Add a folder tag",
+    "/api/folder-tag/remove": "Remove a folder tag",
     "/api/person/add": "Add a person",
     "/api/person/state": "Change a person's state",
     "/api/person/aliases": "Edit a person's other names",
@@ -2712,6 +2713,8 @@ class SearchHandler(BaseHTTPRequestHandler):
             return self.add_tag(body)
         if route == "/api/folder-tag/add":
             return self.add_folder_tag(body)
+        if route == "/api/folder-tag/remove":
+            return self.remove_folder_tag(body)
         if route == "/api/tag/remove":
             return self.remove_tag(body)
         if route == "/api/tag/restore":
@@ -3306,11 +3309,11 @@ class SearchHandler(BaseHTTPRequestHandler):
 <h3>Primary subject</h3>
 <p>A short phrase describing the main thing in the photo (e.g. &ldquo;Golden Gate Bridge at sunset&rdquo;). Stored as IPTC/XMP Title and Headline when published.</p>
 <h3>Photo tags</h3>
-<p>Comma-separated searchable tags for other visible things (e.g. &ldquo;bridge, fog, bay, cars&rdquo;). Type them in the <strong>Add tags</strong> box and choose <strong>This photo</strong> in the <strong>Add to</strong> menu below it. Stored as IPTC/XMP Keywords when published.</p>
+<p>Comma-separated searchable tags for other visible things (e.g. &ldquo;bridge, fog, bay, cars&rdquo;). Type them in the box under <strong>Photo tags</strong> and click <strong>Add tags</strong>. Stored as IPTC/XMP Keywords when published.</p>
 <h3>People in this photo</h3>
 <p>Shows confirmed people and face-recognition suggestions. Accept or reject suggestions, or manually add a person using the picker with autocomplete.</p>
 <h3>Event / folder tags</h3>
-<p>Reusable tags applied to every photo in the same folder (e.g. &ldquo;Christmas 2025&rdquo;). To add one, type it in the <strong>Add tags</strong> box and choose <strong>Every photo in this folder</strong> in the <strong>Add to</strong> menu; the menu returns to <strong>This photo</strong> afterward. Useful for shared context across a batch.</p>
+<p>Reusable tags applied to every photo in the same folder (e.g. &ldquo;Christmas 2025&rdquo;). To add one, type it in the box under <strong>Event / folder tags</strong> and click <strong>Add to folder</strong>. The &times; on a folder tag asks whether to remove it from <strong>Only this photo</strong> or from <strong>Every photo in this folder</strong>. A tag removed from the folder stays removed, even if the folder&rsquo;s name suggests it. To change a tag, remove it and add the new wording.</p>
 <h3>Capture details</h3>
 <p>Expandable section showing read-only embedded EXIF, IPTC, and XMP metadata. GPS coordinates link to the Photo map and OpenStreetMap.</p>
 <h3>Hidden tags</h3>
@@ -3440,8 +3443,8 @@ class SearchHandler(BaseHTTPRequestHandler):
 <li>Review the before/after comparison</li>
 <li>Click <strong>Publish</strong> to write the metadata</li>
 </ol>
-<p>The title comes from the photo&rsquo;s subject and the caption from the <strong>Description</strong> box. A photo with no subject keeps a title that a camera or another program put in it. Emptying a caption shown in the <strong>Description</strong> box removes it from the photo; a caption from another program that the box did not show stays.</p>
-<p>Text typed in the <strong>Description</strong> box reaches the photo only through <strong>Preview &amp; publish</strong>. Until then the browser keeps it, and a note under the box says it is not written yet. It is still there after a tag, subject or person change, after moving to another photo, and after reloading the page.</p>
+<p>The title comes from the photo&rsquo;s subject and the caption from the <strong>Description</strong> box. A photo with no subject keeps a title that a camera or another program put in it. A description the photo holds is shown above the <strong>Description</strong> box. <strong>Edit</strong> copies it into the box to change it, and its &times; removes it from the photo after the same preview. A caption from another program that is not shown there stays.</p>
+<p>Text typed in the <strong>Description</strong> box reaches the photo only through <strong>Preview &amp; publish</strong>. An empty box leaves the photo&rsquo;s description as it is. Until then the browser keeps the text, and a note under the box says it is not written yet. It is still there after a tag, subject or person change, after moving to another photo, and after reloading the page.</p>
 <h3>Automatic writing</h3>
 <p>With <a href="/settings#metadata-publishing">Write changes to photos automatically</a> on, which it is unless you turn it off, a change you make is written into the photo a few seconds after the last change to it: naming a face, adding or confirming a person, People review and its undo, renaming or merging people, adding, hiding or showing a tag, the subject, star ratings, and keeping the best of a set of duplicates. Labels from photo tagging, text found in pictures and folder tags picked up by a scan wait for <strong>Write outstanding tags</strong>, as do changes made while the setting was off or before it existed.</p>
 <ul>
@@ -4815,10 +4818,10 @@ class SearchHandler(BaseHTTPRequestHandler):
 <div class="photo-head"><div class="photo-head-text"><div class="file-date" id="assetDate"></div><div class="file-name" id="assetName"></div><div class="folder" id="assetFolder"></div></div><button type="button" class="danger trash-button" id="moveToTrash" title="Move this photo to Trash" aria-label="Trash this photo">🗑 Trash</button></div>
 <div class="rating-row"><div class="star-rating" id="starRating" role="radiogroup" aria-label="Rating">{star_buttons}</div><button type="button" class="shortcut-hint" id="shortcutHint" title="Keyboard shortcuts">Keys: 1–5 rate · 0 clears · ?</button></div>
 <div class="section"><div class="section-title"><h2>Primary subject</h2></div><p class="section-hint">Published as the Title and Headline.</p><div class="chips show-empty" id="subjectChip"></div><div class="row subject-editor"><input id="subjectInput" aria-label="Primary subject" placeholder="Example: Formula 1 race cars"><button id="saveSubject">Save subject</button></div></div>
-<div class="section"><div class="section-title"><h2>Photo tags</h2></div><p class="section-hint">Published as Keywords. Separate several with commas.</p><div class="chips show-empty" id="imageTags"></div><div class="row row-spaced"><input id="newTag" aria-label="Tags to add" placeholder="Formula 1, race car, Honda, McLaren"><button id="addTag">Add tags</button></div><label class="tag-scope">Add to <select id="tagScope"><option value="photo">This photo</option><option value="folder">Every photo in this folder</option></select></label></div>
+<div class="section"><div class="section-title"><h2>Photo tags</h2></div><p class="section-hint">Published as Keywords. Separate several with commas.</p><div class="chips show-empty" id="imageTags"></div><div class="row row-spaced"><input id="newTag" aria-label="Tags to add" placeholder="Formula 1, race car, Honda, McLaren"><button id="addTag">Add tags</button></div></div>
 <div class="section"><div class="section-title"><h2>People in this photo</h2></div><p class="section-hint">Confirmed people are searchable and published as People Shown.</p><div class="chips show-empty" id="confirmedPeople"></div><div id="suggestionLabel" class="suggestion-label">Face recognition suggestions — confirm or reject</div><div class="chips" id="suggestedPeople"></div><div class="row row-spaced"><div id="personPickerContainer"></div></div></div>
-<div class="section"><div class="section-title"><h2>Event / folder tags</h2></div><p class="section-hint">Shared by every photo in this folder. Add them with Photo tags above.</p><div class="chips show-empty" id="contextTags"></div></div>
-<div class="section description-section"><div class="section-title"><h2>Description</h2></div><p class="section-hint">Published with the photo. Describe what is actually in it.</p><textarea id="publishDescription" aria-label="Photo description" placeholder="Describe what is actually in this photo"></textarea><p class="publish-note" id="publishNote"></p></div>
+<div class="section"><div class="section-title"><h2>Event / folder tags</h2></div><p class="section-hint">Shared by every photo in this folder, and published as Keywords. Separate several with commas.</p><div class="chips show-empty" id="contextTags"></div><div class="row row-spaced"><input id="newFolderTag" aria-label="Folder tags to add" placeholder="Beach trip, Birthday"><button id="addFolderTag">Add to folder</button></div></div>
+<div class="section description-section"><div class="section-title"><h2>Description</h2></div><p class="section-hint">Published with the photo. Describe what is actually in it.</p><div class="chips show-empty" id="descriptionChip"></div><textarea id="publishDescription" aria-label="Photo description" placeholder="Describe what is actually in this photo"></textarea><p class="publish-note" id="publishNote"></p></div>
 <details class="metadata-details" id="embeddedMetadata"><summary>Capture details</summary><p class="metadata-note">Read from the photo. Nothing here changes the file.</p><div class="metadata-readout" id="metadataReadout"></div></details>
 <div class="section" id="hiddenSection"><div class="section-title"><h2>Hidden tags</h2></div><p class="section-hint">Hidden for this photo only. Select a tag to bring it back.</p><div class="chips" id="hiddenTags"></div></div>
 <div class="publish-bar"><p class="publish-hint">{viewer_write_hint()}</p><div class="publish-actions"><button type="button" id="previewPublish">Preview &amp; publish</button><button type="button" class="secondary" id="restorePublish">Restore last publish</button></div><div class="status" id="status" role="status" aria-live="polite"></div></div>
@@ -5005,9 +5008,14 @@ class SearchHandler(BaseHTTPRequestHandler):
                 seen: set[tuple[str, bool]] = set()
                 image_tags = []
                 context_tags = []
+                # Still in the file only until the next write takes it out.
+                leaving = {key for key, edit in self._name_edits(tag_queue.edits(con, asset_id)).items()
+                           if not edit["keyword"]}
                 for row in tag_rows:
                     key = row["name"].casefold()
                     if key in excluded or row["source"] in {"subject", "person"}:
+                        continue
+                    if row["source"] == "embedded_xmp" and key in leaving:
                         continue
                     if row["source"] != "folder_rule" and key in context_keys:
                         continue
@@ -9911,6 +9919,7 @@ class SearchHandler(BaseHTTPRequestHandler):
             }
             added = 0
             for tag in incoming:
+                con.execute("DELETE FROM folder_tag_removals WHERE folder=? AND tag=?", (folder, tag))
                 if tag.casefold() not in existing:
                     con.execute("INSERT INTO folder_tags(folder,tag) VALUES (?,?)", (folder, tag))
                     existing.add(tag.casefold())
@@ -9929,6 +9938,33 @@ class SearchHandler(BaseHTTPRequestHandler):
             if added:
                 self._queue_writes(con, [row["id"] for row in folder_assets])
         self.send_json({"ok": True, "added": added, "assets": len(folder_assets)})
+
+    def remove_folder_tag(self, body):
+        asset_id = int(body["id"]); tag = clean_tag(str(body.get("tag", "")))
+        if not tag: raise ValueError("tag cannot be empty")
+        with self.db() as con:
+            folder = self.get_active_asset(con, asset_id)["folder"]
+            if not con.execute("DELETE FROM folder_tags WHERE folder=? AND tag=?", (folder, tag)).rowcount:
+                raise ValueError("that tag is not on this folder")
+            con.execute("INSERT OR IGNORE INTO folder_tag_removals(folder,tag) VALUES (?,?)", (folder, tag))
+            folder_names = [
+                row[0] for row in con.execute(
+                    "SELECT tag FROM folder_tags WHERE folder=? ORDER BY tag", (folder,)
+                )
+            ]
+            folder_assets = con.execute("SELECT * FROM assets WHERE folder=?", (folder,)).fetchall()
+            for row in folder_assets:
+                photo_id = int(row["id"])
+                self._reread_if_changed(con, row)
+                set_source_tags(con, photo_id, "folder_rule", folder_names)
+                # A copy already saved in the file has to be taken out of it. A
+                # person of the same name stays.
+                carried = self._file_carries(con, photo_id, tag)
+                if carried["keyword"]:
+                    tag_queue.set_name_edit(con, photo_id, tag, False, carried["person"])
+                rebuild_search_row(con, photo_id)
+            self._queue_writes(con, [row["id"] for row in folder_assets])
+        self.send_json({"ok": True, "assets": len(folder_assets)})
 
     def remove_tag(self, body):
         asset_id = int(body["id"]); tag = clean_tag(str(body.get("tag", "")))

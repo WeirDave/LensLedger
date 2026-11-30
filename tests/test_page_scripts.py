@@ -272,21 +272,23 @@ class TrashDoesNotDependOnBrowserDialogs(unittest.TestCase):
 
 
 class SidePanelTagEntry(unittest.TestCase):
-    def test_one_field_adds_tags_to_the_photo_or_its_folder(self):
+    def function(self, name):
         source = script("viewer.js")
-        self.assertIn("/api/tag/add", source)
-        self.assertIn("/api/folder-tag/add", source)
-        self.assertNotIn("newContextTag", source)
-        self.assertNotIn("addContextTag", source)
-        start = source.index("async function addTag")
-        body = source[start:source.index("\n", start)]
-        self.assertIn("tagScope", body)
+        start = source.index(f"async function {name}(")
+        return source[start:source.index("\n", start)]
 
-    def test_adding_to_the_folder_is_never_the_remembered_choice(self):
-        source = script("viewer.js")
-        start = source.index("async function addTag")
-        body = source[start:source.index("\n", start)]
-        self.assertIn("$('tagScope').value='photo'", body)
+    def test_each_tag_box_adds_only_its_own_kind(self):
+        photo, folder = self.function("addTag"), self.function("addFolderTag")
+        self.assertIn("/api/tag/add", photo)
+        self.assertNotIn("/api/folder-tag/add", photo)
+        self.assertIn("/api/folder-tag/add", folder)
+        self.assertIn("newFolderTag", folder)
+
+    def test_removing_a_folder_tag_asks_how_far_it_reaches(self):
+        body = self.function("removeContextTag")
+        self.assertLess(body.index("askChoice("), body.index("/api/folder-tag/remove"))
+        self.assertIn("if(!choice||id!==selectedId)return", body)
+        self.assertIn("/api/tag/remove", body)
 
 
 class FaceNamesAreNeverParsedAsHtml(unittest.TestCase):
@@ -352,14 +354,17 @@ const src = fs.readFileSync(process.argv[1], 'utf8');
 const body = src.slice(src.indexOf('const DRAFTS_KEY'), src.indexOf('async function selectAsset('));
 const kept = {};
 const localStorage = {getItem: k => kept[k] ?? null, setItem: (k, v) => { kept[k] = v }};
-const boxes = {publishDescription: {value: ''}, publishNote: {textContent: ''}};
+const boxes = {publishDescription: {value: '', placeholder: ''}, publishNote: {textContent: ''}};
 const $ = id => boxes[id];
 const currentLibrary = 'library';
 let currentDetail = null;
 const photo = (id, description = '') =>
   ({id, filename: id + '.jpg', publishable: true, embedded_metadata: {description}});
 const out = [];
-const look = () => out.push([boxes.publishDescription.value, boxes.publishNote.textContent !== '']);
+let saved = '';
+const renderDescription = (detail, text) => { saved = text };
+const look = () => out.push([saved, boxes.publishDescription.value, boxes.publishNote.textContent !== '',
+                             descriptionToPublish()]);
 eval(body + `
 const show = detail => { currentDetail = detail; showDescription(detail) };
 const type = text => { boxes.publishDescription.value = text; descriptionTyped() };
@@ -379,15 +384,16 @@ console.log(JSON.stringify(out));
         done = subprocess.run(["node", "-e", self.SCRIPT, str(WEB_JS / "viewer.js")],
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
+        # saved description, box, "not written yet" note, what publishing sends
         self.assertEqual(json.loads(done.stdout), [
-            ["A red kite", True],          # typed
-            ["A red kite", True],          # redrawn after a tag or subject change
-            ["Harbour", False],            # another photo shows its own
-            ["A red kite", True],          # and coming back finds the text
-            ["", True],                    # an emptied box stays emptied
-            ["Harbour at dusk", False],    # typing the photo's own text keeps nothing
-            ["A red kite", False],         # the photo now holds it
-            ["Changed elsewhere", False],  # so the old text does not come back
+            ["", "A red kite", True, "A red kite"],            # typed
+            ["", "A red kite", True, "A red kite"],            # redrawn after a tag or subject change
+            ["Harbour", "", False, "Harbour"],                 # another photo shows its own
+            ["", "A red kite", True, "A red kite"],            # and coming back finds the text
+            ["Harbour", "", False, "Harbour"],                 # an emptied box removes nothing
+            ["Harbour at dusk", "", False, "Harbour at dusk"], # typing the photo's own text keeps nothing
+            ["A red kite", "", False, "A red kite"],           # the photo now holds it
+            ["Changed elsewhere", "", False, "Changed elsewhere"],  # so the old text does not come back
         ])
 
     def test_the_box_is_filled_and_cleared_through_these_functions(self):
@@ -396,6 +402,15 @@ console.log(JSON.stringify(out));
         self.assertIn("showDescription(d)", select)
         self.assertNotIn("publishDescription", select)
         self.assertIn("$('publishDescription').oninput=descriptionTyped", source)
-        publish = source[source.index("async function previewPublish()"):
+        publish = source[source.index("async function previewPublish("):
                          source.index("async function restorePublished()")]
         self.assertLess(publish.index("api('/api/publish',"), publish.index("keepDescriptionDraft(shown,null)"))
+        self.assertIn("if(!removing)keepDescriptionDraft(shown,null)", publish)
+
+    def test_removing_the_description_goes_through_the_publish_preview(self):
+        source = script("viewer.js")
+        start = source.index("function renderDescription(")
+        body = source[start:source.index("\n", start)]
+        self.assertIn("previewPublish(true)", body)
+        self.assertNotIn("api(", body)
+        self.assertNotIn("innerHTML", body)

@@ -20,7 +20,8 @@ from app_paths import data_root, write_json_atomically
 from console_log import log as console_log
 from generate_historical_folder_tags import infer_tags
 from ingest_pipeline import log_rename_failure
-from photo_index import MEDIA_EXTENSIONS, connect, rebuild_search_row, set_source_tags
+from photo_index import (MEDIA_EXTENSIONS, connect, inferred_folder_tags, rebuild_search_row,
+                         set_source_tags)
 
 SEPARATOR = " - "
 DESCRIPTION_LIMIT = 100
@@ -249,7 +250,8 @@ def move_folder_records(con: sqlite3.Connection, root: Path, old: str, new: str)
         names = [row[0] for row in con.execute("SELECT tag FROM folder_tags WHERE folder=?", (folder,))
                  if row[0].casefold() not in automatic]
         known = {name.casefold() for name in names}
-        names += [name for name in infer_tags(target) if name.casefold() not in known]
+        con.execute("UPDATE OR REPLACE folder_tag_removals SET folder=? WHERE folder=?", (target, folder))
+        names += [name for name in inferred_folder_tags(con, target) if name.casefold() not in known]
         con.execute("DELETE FROM folder_tags WHERE folder IN (?, ?)", (folder, target))
         for name in names:
             con.execute("INSERT OR IGNORE INTO folder_tags(folder, tag) VALUES (?, ?)", (target, name))

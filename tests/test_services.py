@@ -4,9 +4,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PIL import Image, PngImagePlugin
+from PIL import ExifTags, Image, PngImagePlugin
 
 import library_config
+# Importing the reader also registers the HEIC opener used below.
 from metadata_reader import pixel_hash, read_embedded_metadata
 
 
@@ -54,6 +55,39 @@ class ServiceModuleTests(unittest.TestCase):
                         shown = {item["label"]: item["value"] for item in found["descriptive"]}
                         self.assertEqual(shown, {k: v for k, (_, v) in fields.items()})
                         self.assertEqual(found["description"], fields["Description"][1])
+
+    def test_reader_shows_location_and_description_for_every_publishable_type(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for suffix in (".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"):
+                with self.subTest(suffix=suffix):
+                    photo = Path(directory) / f"located{suffix}"
+                    exif = Image.Exif()
+                    exif[0x010E] = "A synthetic caption"
+                    gps = exif.get_ifd(ExifTags.IFD.GPSInfo)
+                    gps[1], gps[2] = "S", (10.0, 30.0, 0.0)
+                    gps[3], gps[4] = "E", (20.0, 15.0, 0.0)
+                    Image.new("RGB", (64, 48), (12, 34, 56)).save(photo, exif=exif)
+
+                    found = read_embedded_metadata(photo)
+
+                    shown = {item["label"]: item for item in found["capture"]}
+                    self.assertEqual(shown["GPS"]["value"], "-10.500000, 20.250000")
+                    self.assertEqual(shown["GPS"]["href"], "/map?lat=-10.500000&lon=20.250000")
+                    self.assertEqual(found["description"], "A synthetic caption")
+
+    def test_reader_survives_a_damaged_exif_header_in_a_heic_photo(self):
+        with tempfile.TemporaryDirectory() as directory:
+            photo = Path(directory) / "damaged.heic"
+            exif = Image.Exif()
+            exif[0x010E] = "A synthetic caption"
+            Image.new("RGB", (64, 48), (12, 34, 56)).save(photo, exif=exif)
+            data = photo.read_bytes()
+            # Overwriting from just before the EXIF block into its first two
+            # letters leaves a header Pillow rejects.
+            start = data.index(b"Exif\x00\x00MM")
+            photo.write_bytes(data[:start - 6] + b"\xff" * 8 + data[start + 2:])
+
+            self.assertEqual(read_embedded_metadata(photo)["description"], "")
 
     def test_library_config_is_atomic_and_databases_are_separate(self):
         with tempfile.TemporaryDirectory() as directory:
