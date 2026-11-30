@@ -98,7 +98,9 @@ alternate name at a time, separating multiple names with commas.
 LensLedger opens a localhost-only viewer at `http://127.0.0.1:5309`. Keep the
 terminal window open while using the application. When Windows Terminal is
 installed, the launcher opens as a tab in the Windows Terminal window you
-already have open instead of a console window of its own. Turn that off under
+already have open instead of a console window of its own. If the tab has not
+started after 15 seconds, LensLedger starts in the original window. Turn the
+tab off under
 **Settings → Photo libraries → Open the launcher in a Windows Terminal tab**.
 
 ### Updates and rollback
@@ -155,11 +157,21 @@ remembered and checked again during later managed updates.
 
 ### macOS / Linux
 
+1. Install [Python 3.11 or newer](https://www.python.org/downloads/). On macOS,
+   use the python.org installer: Homebrew's Python refuses to install packages.
+2. Download and extract the release ZIP, or
+   `git clone https://github.com/WeirDave/LensLedger.git`.
+3. On macOS, double-click **Start LensLedger.command**. On Linux, run
+   `./"Start LensLedger.command"` in a terminal. It checks the Python
+   requirements, installs any that are missing, and opens the viewer.
+
+macOS blocks a downloaded file the first time: right-click it and choose
+**Open**, or allow it under **System Settings → Privacy & Security**. If macOS
+says the file cannot be executed (a copy synced or moved from Windows can lose
+that permission), run this once in Terminal from the LensLedger folder:
+
 ```bash
-git clone https://github.com/WeirDave/LensLedger.git
-cd LensLedger
-python3 -m pip install -r requirements.txt
-python3 src/photo_search.py
+chmod +x "Start LensLedger.command"
 ```
 
 The folder picker dialog uses native system tools: on macOS it uses
@@ -288,8 +300,9 @@ model weights from their upstream host.
 Everything at the top level, in one place, so nothing in the repo is a mystery:
 
 ```text
-Start LensLedger.cmd     Double-click this to run LensLedger.
-Install LensLedger.cmd   Double-click this ONLY to create a separate, self-updating
+Start LensLedger.cmd      Windows: double-click this to run LensLedger.
+Start LensLedger.command  macOS: double-click this to run LensLedger.
+Install LensLedger.cmd    Double-click this ONLY to create a separate, self-updating
                           managed copy (see "Windows release" above). Most people
                           running from source never need this one.
 README.md, CHANGELOG.md, LICENSE, THIRD_PARTY_NOTICES.md   Documentation.

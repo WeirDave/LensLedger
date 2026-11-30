@@ -10507,6 +10507,7 @@ def main():
     parser.add_argument("--no-open", action="store_true")
     parser.add_argument("--restarted", action="store_true")
     parser.add_argument("--in-tab", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--handoff", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.data_dir:
         # Set before anything reads it. Every data path resolves per call, so

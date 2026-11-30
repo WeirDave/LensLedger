@@ -107,10 +107,22 @@ class OpenTabTests(unittest.TestCase):
              patch.object(terminal_tab, "open_tab", return_value=False):
             self.assertEqual(terminal_tab.main([LAUNCHER]), terminal_tab.RUN_HERE)
 
-    def test_main_reports_a_handoff_only_when_a_tab_opened(self):
+    def test_main_reports_a_handoff_only_when_the_tab_took_over(self):
         with patch.object(terminal_tab, "can_hand_off", return_value=True), \
-             patch.object(terminal_tab, "open_tab", return_value=True):
+             patch.object(terminal_tab, "open_tab", return_value=True) as opened, \
+             patch.object(terminal_tab, "tab_took_over", return_value=True) as waited:
             self.assertEqual(terminal_tab.main([LAUNCHER]), terminal_tab.HANDED_OFF)
+        flag, token = opened.call_args.kwargs["extra_args"]
+        self.assertEqual(flag, "--handoff")
+        waited.assert_called_once_with(token)
+
+    def test_main_runs_here_and_says_so_when_the_tab_never_starts(self):
+        with patch.object(terminal_tab, "can_hand_off", return_value=True), \
+             patch.object(terminal_tab, "open_tab", return_value=True), \
+             patch.object(terminal_tab, "tab_took_over", return_value=False), \
+             patch("builtins.print") as said:
+            self.assertEqual(terminal_tab.main([LAUNCHER]), terminal_tab.RUN_HERE)
+        self.assertIn("starting in this window", said.call_args.args[0])
 
     def test_main_stays_in_place_inside_the_tab_it_opened(self):
         """Everything else says hand off here, so only the flag can stop it."""
@@ -118,6 +130,7 @@ class OpenTabTests(unittest.TestCase):
              patch.dict(os.environ, {}, clear=True), \
              patch.object(terminal_tab, "tab_enabled", return_value=True), \
              patch.object(terminal_tab, "find_wt", return_value=WT), \
+             patch.object(terminal_tab, "tab_took_over", return_value=True), \
              patch.object(terminal_tab, "open_tab") as opened:
             self.assertEqual(terminal_tab.main([LAUNCHER, "--in-tab"]), terminal_tab.RUN_HERE)
             self.assertEqual(terminal_tab.main([LAUNCHER]), terminal_tab.HANDED_OFF)
@@ -154,6 +167,59 @@ class OpenTabTests(unittest.TestCase):
                 launcher = kwargs.pop("launcher", LAUNCHER)
                 self.assertFalse(terminal_tab.restart_in_tab(launcher, **kwargs))
         popen.assert_not_called()
+
+
+class ClaimTests(unittest.TestCase):
+    """The window that opened a tab and the tab itself must never both run
+    LensLedger, and must never both leave it to the other."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        patcher = patch.object(terminal_tab.tempfile, "gettempdir", return_value=folder.name)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.now = 0.0
+
+    def wait(self, *, tab_arrives_at=None):
+        def sleep(seconds):
+            self.now += seconds
+            if tab_arrives_at is not None and self.now >= tab_arrives_at:
+                terminal_tab.claim("abc")
+
+        return terminal_tab.tab_took_over("abc", timeout=5, clock=lambda: self.now, sleep=sleep)
+
+    def test_only_the_first_claim_wins(self):
+        self.assertTrue(terminal_tab.claim("abc"))
+        self.assertFalse(terminal_tab.claim("abc"))
+        self.assertTrue(terminal_tab.claim("another"))
+
+    def test_a_tab_that_starts_takes_the_launch_and_leaves_no_file(self):
+        self.assertTrue(self.wait(tab_arrives_at=2))
+        self.assertLess(self.now, 3, "the window closes as soon as the tab answers")
+        self.assertFalse(terminal_tab.claim_path("abc").exists())
+
+    def test_a_tab_that_never_starts_leaves_the_launch_with_this_window(self):
+        self.assertFalse(self.wait())
+        self.assertGreaterEqual(self.now, 5)
+
+    def test_a_tab_arriving_after_the_wait_is_turned_away(self):
+        self.assertFalse(self.wait())
+        self.assertEqual(terminal_tab.main(["--claim", "abc"]), 1)
+
+    def test_a_tab_that_claims_as_time_runs_out_still_gets_the_launch(self):
+        real_claim = terminal_tab.claim
+
+        def tab_gets_there_first(token):
+            real_claim(token)
+            return real_claim(token)
+
+        with patch.object(terminal_tab, "claim", tab_gets_there_first):
+            self.assertTrue(self.wait())
+
+    def test_the_tabs_own_claim_tells_it_to_carry_on(self):
+        self.assertEqual(terminal_tab.main(["--claim", "abc"]), 0)
+        self.assertEqual(terminal_tab.main(["--claim"]), 1)
 
 
 class SettingRoundTripTests(unittest.TestCase):
@@ -286,7 +352,7 @@ class ServerFlagTests(unittest.TestCase):
     """The launcher passes its arguments on to the server, so the `--in-tab`
     the tab hands back has to be one the server accepts."""
 
-    def test_the_server_accepts_the_flag_the_tab_passes_back(self):
+    def test_the_server_accepts_the_flags_the_tab_passes_back(self):
         import argparse
         import photo_search
 
@@ -299,10 +365,12 @@ class ServerFlagTests(unittest.TestCase):
             raise Parsed(real_parse(parser, *args, **kwargs))
 
         with patch.object(argparse.ArgumentParser, "parse_args", stop_after_parsing), \
-             patch.object(sys, "argv", ["photo_search.py", "--in-tab", "--restarted"]):
+             patch.object(sys, "argv",
+                          ["photo_search.py", "--in-tab", "--handoff", "abc", "--restarted"]):
             with self.assertRaises(Parsed) as parsed:
                 photo_search.main()
         self.assertTrue(parsed.exception.args[0].in_tab)
+        self.assertEqual(parsed.exception.args[0].handoff, "abc")
         self.assertTrue(parsed.exception.args[0].restarted)
 
 

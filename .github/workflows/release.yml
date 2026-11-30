@@ -49,6 +49,7 @@ jobs:
             src/ \
             "Install LensLedger.cmd" \
             "Start LensLedger.cmd" \
+            "Start LensLedger.command" \
             requirements.txt \
             README.md \
             LICENSE \

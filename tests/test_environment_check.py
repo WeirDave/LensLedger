@@ -268,10 +268,11 @@ class LaunchersUseTheCheck(unittest.TestCase):
         return (REPOSITORY / name).read_text(encoding="utf-8")
 
     def test_start_checks_requirements_before_launch_and_after_a_restart(self):
-        text = self.script("Start LensLedger.cmd")
-        self.assertEqual(text.count("environment_check.py --fix"), 2)
-        self.assertNotIn("PIL.__version__", text)
-        self.assertNotIn("pip install", text)
+        for name in ("Start LensLedger.cmd", "Start LensLedger.command"):
+            text = self.script(name)
+            self.assertEqual(text.count("environment_check.py --fix"), 2, name)
+            self.assertNotIn("PIL.__version__", text, name)
+            self.assertNotIn("pip install", text, name)
 
     def test_nothing_in_the_launchers_calls_a_bare_python(self):
         for name in ("Start LensLedger.cmd", "Install LensLedger.cmd"):

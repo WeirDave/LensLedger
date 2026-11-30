@@ -1,0 +1,6 @@
+# Batch files need CRLF line endings: cmd.exe can fail to find a label in a file
+# with LF endings, and the release ZIP is built on Linux.
+*.cmd      text eol=crlf
+*.bat      text eol=crlf
+# A shell script with CRLF line endings does not run on macOS or Linux.
+*.command  text eol=lf

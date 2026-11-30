@@ -6,6 +6,13 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.66.0 — 2026-11-29
+
+- Fixed **Start LensLedger.cmd** sometimes doing nothing when double-clicked on a PC with Windows Terminal: the new tab could be lost as the first window closed.
+- A launcher whose tab had not started after 15 seconds ran LensLedger in the original window.
+- Added **Start LensLedger.command** for starting LensLedger on macOS and Linux.
+- The release ZIP was built with Windows line endings in its `.cmd` files.
+
 ## 1.65.0 — 2026-11-29
 
 - A **Meaning (AI)** search listed only strong matches, with a **Show the rest** button that added every other photo, closest first.

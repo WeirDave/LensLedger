@@ -6,7 +6,18 @@
 
 Exit code 0 means "handed off - a tab is running the launcher, this window has
 nothing left to do"; 1 means "run here as usual". Nothing is printed on the way
-to either, so the launcher stays quiet when it has nothing to say.
+to either unless a tab was asked for and never started.
+
+**A tab that was asked for is not yet a tab that is running.** `wt.exe` returns
+at once whether or not the tab appears, and a window that closes straight away
+can take the new tab with it - which looks like Start doing nothing at all. So
+this window stays open until the tab *claims* the launch:
+
+    python -m tools.terminal_tab --claim <token>
+
+The claim is a file only one side can create. The tab creates it and carries on;
+if it has not appeared in time, this window creates it instead and runs
+LensLedger itself, and a tab arriving late finds it taken and closes.
 
 **What it can and cannot do.** Windows has no way to move a process into a
 shell that is already running, so "attach to the open PowerShell" is not on
@@ -32,9 +43,21 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
+import uuid
 from pathlib import Path
 
 TAB_TITLE = "LensLedger"
+
+# Comes with a token after --in-tab when the window that opened the tab is
+# waiting to hear from it.
+HANDOFF_FLAG = "--handoff"
+CLAIM_FLAG = "--claim"
+
+# How long that window waits before running LensLedger itself. Long enough for
+# Windows Terminal to start from cold.
+TAB_START_TIMEOUT_SECONDS = 15.0
 
 # Handed to the launcher by the tab it opens, so a launcher that cannot see
 # WT_SESSION still never opens a second tab from inside the first.
@@ -150,14 +173,58 @@ def _note_failure(exc: BaseException) -> None:
         pass
 
 
+def claim_path(token: str) -> Path:
+    return Path(tempfile.gettempdir()) / f"lensledger-tab-{token}.claim"
+
+
+def claim(token: str) -> bool:
+    """Take the launch named by `token`; True for exactly one caller."""
+    try:
+        with open(claim_path(token), "x"):
+            return True
+    except FileExistsError:
+        return False
+
+
+def tab_took_over(token: str, *, timeout: float = TAB_START_TIMEOUT_SECONDS,
+                  clock=time.monotonic, sleep=time.sleep) -> bool:
+    """Wait for the tab to claim the launch. False means it is this window's.
+
+    A claim made here is left in place, so a tab that starts late still finds
+    the launch taken.
+    """
+    path = claim_path(token)
+    deadline = clock() + timeout
+    while not path.exists():
+        if clock() >= deadline:
+            if claim(token):
+                return False
+            break
+        sleep(0.1)
+    try:
+        path.unlink()
+    except OSError:
+        pass
+    return True
+
+
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if args[:1] == [CLAIM_FLAG]:
+        # Asked by the tab: 0 means carry on, 1 means close.
+        return 0 if len(args) > 1 and claim(args[1]) else 1
     launcher = args[0] if args else ""
     if not launcher:
         return RUN_HERE
     if not can_hand_off(launcher, argv=args):
         return RUN_HERE
-    return HANDED_OFF if open_tab(launcher) else RUN_HERE
+    token = uuid.uuid4().hex
+    if not open_tab(launcher, extra_args=(HANDOFF_FLAG, token)):
+        return RUN_HERE
+    if tab_took_over(token):
+        return HANDED_OFF
+    print("The new terminal tab did not start, so LensLedger is starting in this window.")
+    return RUN_HERE
 
 
 if __name__ == "__main__":

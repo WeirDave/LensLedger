@@ -23,11 +23,17 @@ if errorlevel 1 (
 )
 
 REM Open in a tab of the Windows Terminal window already on screen, rather than
-REM a console of our own. tools\terminal_tab.py decides: it exits 0 once a tab is
-REM running this launcher, and 1 for "stay here" -- already inside a terminal,
-REM switched off in Settings, or no wt.exe. The tab passes --in-tab back so it
-REM can never open a second one from inside itself.
-if /i "%~1"=="--in-tab" goto :launcher_ready
+REM a console of our own. tools\terminal_tab.py decides: it exits 0 once the tab
+REM has confirmed it is running this launcher, and 1 for "stay here" -- already
+REM inside a terminal, switched off in Settings, no wt.exe, or a tab that never
+REM started. The tab passes --in-tab back so it can never open a second one from
+REM inside itself, and claims the launch so it and this window cannot both run it.
+if /i not "%~1"=="--in-tab" goto :offer_tab
+if /i not "%~2"=="--handoff" goto :launcher_ready
+%PY% -m tools.terminal_tab --claim "%~3" 2>nul
+if errorlevel 1 exit /b 0
+goto :launcher_ready
+:offer_tab
 %PY% -m tools.terminal_tab "%~f0" 2>nul
 if not errorlevel 1 exit /b 0
 :launcher_ready
