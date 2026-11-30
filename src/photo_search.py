@@ -51,7 +51,8 @@ from face_locations import (
 )
 from photo_filters import (
     LOCATIONS, KINDS, SHAPES, collection_query, delete_collection, filter_clauses, keep_matching_ids,
-    list_collections, parse_filters, save_collection, search_date, selected_year, year_counts,
+    list_collections, parse_filters, parse_spots, save_collection, search_date, selected_year, spot_clause,
+    year_counts,
 )
 from photo_duplicates import (
     hash_candidates as hash_duplicate_candidates,
@@ -1319,7 +1320,6 @@ def resolve_inside(root: Path, relative) -> Path:
     return Path(full)
 
 
-MAX_MAP_CELLS = 400
 THUMBNAIL_SIZES = (160, 320, 640)
 THUMBNAIL_DEFAULT_SIZE = 320
 THUMBNAIL_CACHE_LIMIT_BYTES = 1024 * 1024 * 1024
@@ -2977,22 +2977,18 @@ class SearchHandler(BaseHTTPRequestHandler):
 
     def map_photos(self, params):
         """Every photo at the places behind one map marker, oldest first."""
-        try:
-            cells = [tuple(float(part) for part in value.split(",")) for value in params.get("cell", [])]
-        except ValueError:
-            cells = []
-        if not cells or len(cells) > MAX_MAP_CELLS or any(len(cell) != 2 for cell in cells):
+        spots = parse_spots(params.get("spot", [""])[0])
+        if not spots:
             return self.send_json({"error": "invalid map location"}, 400)
-        wanted = ",".join(["(?,?)"] * len(cells))
+        at_spots, values = spot_clause(spots)
         with self.db() as con:
             rows = con.execute(
-                f"""SELECT id AS asset_id, filename, media_type, capture_date,
-                           gps_latitude AS latitude, gps_longitude AS longitude
-                    FROM assets
-                    WHERE in_review_bin=0 AND gps_latitude IS NOT NULL AND gps_longitude IS NOT NULL
-                          AND (ROUND(gps_latitude, 3), ROUND(gps_longitude, 3)) IN (VALUES {wanted})
-                    ORDER BY capture_date IS NULL, capture_date, relative_path""",
-                [part for cell in cells for part in cell],
+                f"""SELECT a.id AS asset_id, a.filename, a.media_type, a.capture_date,
+                           a.gps_latitude AS latitude, a.gps_longitude AS longitude
+                    FROM assets a
+                    WHERE a.in_review_bin=0 AND {at_spots}
+                    ORDER BY a.capture_date IS NULL, a.capture_date, a.relative_path""",
+                values,
             ).fetchall()
         self.send_json({"photos": [dict(row) for row in rows]})
 
@@ -3384,7 +3380,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <li><strong>Click a cluster marker</strong> to zoom into that area</li>
 <li><strong>Click a single marker</strong> to look through every photo taken at that place, oldest first. The arrow buttons, or the left and right arrow keys, step through them, and each one shows its date and coordinates.</li>
 </ul>
-<p>From marker details you can open the photo in the viewer, view all photos from that location, or open the coordinates in OpenStreetMap.</p>
+<p>From the photo window you can open the photo on screen in the viewer, choose <strong>View all photos here</strong> to list just the photos at that marker, or open the coordinates in OpenStreetMap. The <strong>Place on the map</strong> button under the toolbar removes that limit.</p>
 <p>GPS coordinates are extracted during the Photo locations scan and are never written back to your files.</p>
 <div class="back-to-top"><a href="#top">Back to top</a></div>
 </section>
@@ -4482,6 +4478,8 @@ class SearchHandler(BaseHTTPRequestHandler):
             view_label = selected_date
         elif near_point:
             view_label = "Photos near this location"
+        elif filters.spot:
+            view_label = "Photos at this place"
         else:
             view_label = {
                 "newest": "Newest photos",
@@ -4665,6 +4663,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                 + '</div>'
             )
         person_hidden = f'<input type="hidden" name="person" value="{person_id}">' if person_id else ""
+        spot_hidden = f'<input type="hidden" name="spot" value="{html.escape(filters.spot)}">' if filters.spot else ""
         results_mode = not gallery_mode and not params.get("selected", [""])[0].isdecimal()
         body_class = "people-gallery-mode" if gallery_mode else ("results-mode" if results_mode else "")
         filmstrip_class = "filmstrip exact-duplicates" if scope == "duplicates" else "filmstrip"
@@ -4704,6 +4703,8 @@ class SearchHandler(BaseHTTPRequestHandler):
             filter_chips.append((f"Camera: {filters.camera}", url_without("camera")))
         if filters.folder:
             filter_chips.append((f"Folder: {filters.folder}", url_without("folder")))
+        if filters.spot:
+            filter_chips.append(("Place on the map", url_without("spot")))
         filter_chips_html = (
             '<div class="filter-chips" id="filterChips">'
             + "".join(
@@ -4768,7 +4769,7 @@ class SearchHandler(BaseHTTPRequestHandler):
             + f'<label>Camera<input name="camera" value="{html.escape(filters.camera, quote=True)}" placeholder="Make or model"></label>'
             f'<label>Folder contains<input name="folder" value="{html.escape(filters.folder, quote=True)}" placeholder="Part of a folder name"></label>'
             + '<div class="filter-actions"><button type="submit" class="filter-apply">Apply filters</button>'
-            + (f'<a class="button secondary" href="{html.escape(url_without("date", "rating", "from", "to", "people", "kind", "shape", "gps", "camera", "folder"), quote=True)}">Clear filters</a>'
+            + (f'<a class="button secondary" href="{html.escape(url_without("date", "rating", "from", "to", "people", "kind", "shape", "gps", "camera", "folder", "spot"), quote=True)}">Clear filters</a>'
                if filter_chips else "")
             + "</div></div>"
         )
@@ -4801,14 +4802,14 @@ class SearchHandler(BaseHTTPRequestHandler):
                 "rating": min_rating,
                 "from": filters.from_date, "to": filters.to_date, "people": filters.people,
                 "kind": filters.kind, "camera": filters.camera, "shape": filters.shape,
-                "gps": filters.gps, "folder": filters.folder,
+                "gps": filters.gps, "folder": filters.folder, "spot": filters.spot,
             },
             "page": page_number, "hasMore": has_more,
             "meaning": {"strong": meaning["strong"], "hidden": meaning["hidden"]},
         })}>
 <a href="#stage" class="skip-nav">Skip to photos</a>
 <header role="banner"><div class="top"><button type="button" class="menu-toggle" id="menuToggle" aria-label="Open menu">☰</button><img src="/logo.png?v={APP_VERSION}" alt=""><div class="identity"><h1>{APP_NAME}</h1><div class="tagline">{APP_TAGLINE}</div></div><span class="summary">{html.escape(summary)} <span class="error-inline">{html.escape(error)}</span></span>{needs_tags_link}{keep_best_button}<button type="button" class="theme-toggle" aria-label="Toggle theme"></button><span class="version">v{APP_VERSION}</span></div>
-<form class="toolbar" id="viewerToolbar" role="search">{person_hidden}<input type="hidden" name="scope" id="scopePicker" value="{scope}">
+<form class="toolbar" id="viewerToolbar" role="search">{person_hidden}{spot_hidden}<input type="hidden" name="scope" id="scopePicker" value="{scope}">
 <div class="search-row"><label class="search-field"><span class="visually-hidden">Search</span><input type="search" name="q" value="{html.escape(query, quote=True)}" placeholder="{search_placeholder}" autocomplete="off"></label><button class="search-submit">Search</button>{filter_controls_html}</div>
 <div class="scope-row"><div class="scope-pills" role="radiogroup" aria-label="Search in">{scope_pills}</div><label class="view-field"><span class="visually-hidden">Special views</span><select id="viewPicker" aria-label="Special views">{special_view_options}</select></label><button type="button" id="selectMode" class="select-mode" aria-pressed="false">Select</button>{year_field_html}<label class="sort-field">Sort<select name="sort" id="sortPicker">{sort_options}</select></label></div>
 {filter_panel_html}</form>{filter_chips_html}{folder_notice_html}</header>
@@ -10049,7 +10050,7 @@ class SearchHandler(BaseHTTPRequestHandler):
     def _keep_best_plan(self, con, body):
         """The sets the duplicates view currently shows, with a keeper chosen for each."""
         params = {key: [str(body.get(key, "") or "")] for key in (
-            "q", "date", "rating", "near", "from", "to", "kind", "camera", "shape", "gps", "folder")}
+            "q", "date", "rating", "near", "from", "to", "kind", "camera", "shape", "gps", "folder", "spot")}
         people = body.get("people")
         params["people"] = [str(person) for person in people] if isinstance(people, list) else []
         query, selected_date, _scope, _person, _sort, _page, near_point, min_rating = self.parse_photo_query(params)

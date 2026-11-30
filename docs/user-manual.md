@@ -346,7 +346,7 @@ The **Photo map** page shows an interactive world map with markers at every GPS-
 From the photo window, you can:
 
 - Open the photo on screen in the viewer
-- View all photos from this location
+- Choose **View all photos here** to list just the photos at that marker. The **Place on the map** button under the toolbar removes that limit.
 - Open the location in OpenStreetMap
 
 GPS coordinates are extracted during the Photo locations scan. They are read from embedded EXIF data and never written back.

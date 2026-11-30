@@ -6,6 +6,11 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.68.1 — 2026-11-29
+
+- **View all photos here** on the **Photo map** listed only the photos at the selected marker; it had listed every photo from a far wider area.
+- That list showed a **Place on the map** button under the toolbar, which removed the limit.
+
 ## 1.68.0 — 2026-11-29
 
 - **Keep best copies** grayed out the copies it would move before anything moved, and a bar with **Move** and **Cancel** replaced the confirmation box.

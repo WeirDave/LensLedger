@@ -263,20 +263,20 @@ function selectMarker(button, cluster) {
 }
 
 var lightbox = document.getElementById('lightbox');
-var lbPhotos = [], lbIndex = 0, lbRequest = 0;
+var lbPhotos = [], lbIndex = 0, lbRequest = 0, lbSpot = '';
 
 // A marker stands for one or more places; the arrows step through the photos
 // taken there, which the marker data only counts.
 function showLightbox(point) {
-  var query = (point._sources || [point]).map(function (place) {
-    return 'cell=' + encodeURIComponent(place.cell_latitude + ',' + place.cell_longitude);
-  }).join('&');
+  lbSpot = encodeURIComponent((point._sources || [point]).map(function (place) {
+    return place.cell_latitude + ',' + place.cell_longitude;
+  }).join(';'));
   var request = ++lbRequest;
   lbPhotos = [];
   lbIndex = 0;
   lightbox.classList.add('open');
   renderLightboxMessage('Loading photos…');
-  fetch('/api/map/photos?' + query).then(function (r) {
+  fetch('/api/map/photos?spot=' + lbSpot).then(function (r) {
     if (!r.ok) throw new Error();
     return r.json();
   }).then(function (data) {
@@ -324,7 +324,7 @@ function renderLightboxPhoto() {
   document.getElementById('lightboxCoords').textContent = p.latitude.toFixed(5) + ', ' + p.longitude.toFixed(5);
   document.getElementById('lightboxCounter').textContent = lbPhotos.length > 1 ? (lbIndex + 1) + ' / ' + lbPhotos.length : '';
   document.getElementById('lightboxOpen').href = '/?date=' + (p.capture_date || '') + '&selected=' + p.asset_id;
-  document.getElementById('lightboxAll').href = '/?near=' + p.latitude.toFixed(1) + ',' + p.longitude.toFixed(1) + '&scope=all&sort=newest';
+  document.getElementById('lightboxAll').href = '/?spot=' + lbSpot + '&scope=all&sort=newest';
   document.getElementById('lightboxOsm').href = 'https://www.openstreetmap.org/?mlat=' + p.latitude.toFixed(6) + '&mlon=' + p.longitude.toFixed(6) + '#map=16/' + p.latitude.toFixed(6) + '/' + p.longitude.toFixed(6);
   document.getElementById('lightboxActions').hidden = false;
   document.getElementById('lightboxPrev').disabled = lbIndex === 0;

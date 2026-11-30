@@ -829,7 +829,7 @@ checkServerVersion();setInterval(checkServerVersion,30000);
 
 async function keepBestCopies(){
   const q=LL.query||{};
-  const filters={q:q.q||'',date:q.date||'',rating:q.rating?String(q.rating):'',near:q.near||'',from:q.from||'',to:q.to||'',people:q.people||[],kind:q.kind||'',camera:q.camera||'',shape:q.shape||'',gps:q.gps||'',folder:q.folder||''};
+  const filters={q:q.q||'',date:q.date||'',rating:q.rating?String(q.rating):'',near:q.near||'',from:q.from||'',to:q.to||'',people:q.people||[],kind:q.kind||'',camera:q.camera||'',shape:q.shape||'',gps:q.gps||'',folder:q.folder||'',spot:q.spot||''};
   const button=$('keepBest');button.disabled=true;
   let preview;
   try{preview=await api('/api/duplicates/keep-best/preview',filters)}

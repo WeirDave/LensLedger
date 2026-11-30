@@ -19,13 +19,16 @@ from dataclasses import dataclass, field
 # selected photo) describes where the person was, not what they were looking for.
 COLLECTION_KEYS = (
     "q", "scope", "sort", "rating", "date", "from", "to", "people", "kind",
-    "camera", "shape", "gps", "folder", "near",
+    "camera", "shape", "gps", "folder", "near", "spot",
 )
 KINDS = {"image": "Photos", "video": "Videos", "raw": "RAW files"}
 SHAPES = {"landscape": "Landscape", "portrait": "Portrait", "square": "Square"}
 LOCATIONS = {"has": "Has a location", "none": "No location"}
 MAX_COLLECTIONS = 100
 MAX_NAME = 60
+# One map marker covers only a few places; this also keeps a saved collection's
+# list of them within the length its values are cut to.
+MAX_SPOTS = 10
 
 _LIKE_ESCAPE_RE = re.compile(r"([\\%_])")
 
@@ -125,6 +128,23 @@ def search_date(words: list[str]) -> SearchDate | None:
     return SearchDate(year, month, day, tuple(word for at, word in enumerate(words) if at not in used))
 
 
+def parse_spots(value: str) -> list[tuple[float, float]]:
+    """The map places in "lat,lon;lat,lon", each rounded the way the map groups
+    photos. Nothing is returned unless every one of them is valid."""
+    try:
+        spots = [tuple(float(part) for part in place.split(",")) for place in value.split(";")]
+    except ValueError:
+        return []
+    return spots if len(spots) <= MAX_SPOTS and all(len(spot) == 2 for spot in spots) else []
+
+
+def spot_clause(spots: list[tuple[float, float]]) -> tuple[str, list[object]]:
+    """SQL for photos on the ``assets a`` row taken at any of the map places."""
+    wanted = ",".join(["(?,?)"] * len(spots))
+    return (f"(ROUND(a.gps_latitude, 3), ROUND(a.gps_longitude, 3)) IN (VALUES {wanted})",
+            [part for spot in spots for part in spot])
+
+
 @dataclass
 class Filters:
     from_date: str = ""
@@ -135,9 +155,11 @@ class Filters:
     shape: str = ""
     gps: str = ""
     folder: str = ""
+    spot: str = ""
 
     @property
     def active(self) -> bool:
+        # ``spot`` has no field in the Filters panel, so it does not open it.
         return bool(self.from_date or self.to_date or self.people or self.kind
                     or self.camera or self.shape or self.gps or self.folder)
 
@@ -162,6 +184,7 @@ def parse_filters(params: dict[str, list[str]]) -> Filters:
         shape=one("shape") if one("shape") in SHAPES else "",
         gps=one("gps") if one("gps") in LOCATIONS else "",
         folder=one("folder")[:120],
+        spot=one("spot") if parse_spots(one("spot")) else "",
     )
 
 
@@ -222,6 +245,10 @@ def filter_clauses(filters: Filters | None) -> tuple[list[str], list[object]]:
     if filters.folder:
         clauses.append("a.folder LIKE ? ESCAPE '\\'")
         values.append(_like(filters.folder))
+    if filters.spot:
+        clause, spot_values = spot_clause(parse_spots(filters.spot))
+        clauses.append(clause)
+        values.extend(spot_values)
     return clauses, values
 
 

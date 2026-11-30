@@ -180,7 +180,7 @@ const seen = () => [elements.lightboxCounter.textContent, elements.lightboxTitle
   onKey({ key: 'ArrowRight', target: {} }); steps.push(seen());
   onKey({ key: 'ArrowRight', target: {} }); steps.push(seen());
   elements.lightboxPrev.onclick(); steps.push(seen());
-  console.log(JSON.stringify({ requested, steps }));
+  console.log(JSON.stringify({ requested, steps, all: elements.lightboxAll.href }));
 })();
 """
 
@@ -189,7 +189,8 @@ const seen = () => [elements.lightboxCounter.textContent, elements.lightboxTitle
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         result = json.loads(done.stdout)
-        self.assertEqual(result["requested"], "/api/map/photos?cell=1.5%2C-2.25")
+        self.assertEqual(result["requested"], "/api/map/photos?spot=1.5%2C-2.25")
+        self.assertEqual(result["all"], "/?spot=1.5%2C-2.25&scope=all&sort=newest")
         first, second, third = (["1 / 3", "1.jpg", False, True, False], ["2 / 3", "2.jpg", True, False, False],
                                 ["3 / 3", "3.jpg", False, False, True])
         self.assertEqual(result["steps"], [first, second, third, third, second])

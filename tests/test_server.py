@@ -333,21 +333,40 @@ class ServerWorkflowTests(unittest.TestCase):
             con.close()
 
         places = self.json_response(self.get("/api/map/points"))["clusters"]
-        cells = [f"cell={place['cell_latitude']},{place['cell_longitude']}" for place in places]
+        cells = [f"{place['cell_latitude']},{place['cell_longitude']}" for place in places]
         shared = cells[[place["photo_count"] for place in places].index(3)]
 
-        listed = self.json_response(self.get(f"/api/map/photos?{shared}"))["photos"]
+        listed = self.json_response(self.get(f"/api/map/photos?spot={shared}"))["photos"]
         self.assertEqual([photo["filename"] for photo in listed], ["second.jpg", self.photo.name, "third.jpg"])
         self.assertEqual((listed[0]["latitude"], listed[0]["media_type"]), (10.12302, "image"))
 
-        both = self.json_response(self.get("/api/map/photos?" + "&".join(cells)))["photos"]
+        both = self.json_response(self.get("/api/map/photos?spot=" + ";".join(cells)))["photos"]
         self.assertEqual([photo["filename"] for photo in both],
                          ["second.jpg", "elsewhere.jpg", self.photo.name, "third.jpg"])
 
-        for query in ("", "cell=10.123", "cell=north,east", "cell=1,2,3"):
+        for query in ("", "spot=10.123", "spot=north,east", "spot=1,2,3", "spot=1,2;", "spot=" + ";".join(["1,2"] * 11)):
             with self.assertRaises(urllib.error.HTTPError, msg=query) as refused:
                 self.get(f"/api/map/photos?{query}")
             self.assertEqual(refused.exception.code, 400, query)
+
+        # "View all photos here" lists exactly what the marker's photo window does.
+        for spot, expected in ((shared, listed), (";".join(cells), both)):
+            items = self.json_response(self.get(f"/api/library/items?spot={spot}&scope=all"))["items"]
+            self.assertEqual(sorted(item["filename"] for item in items),
+                             sorted(photo["filename"] for photo in expected), spot)
+
+        page = self.get(f"/?spot={shared}&scope=all").read().decode("utf-8")
+        self.assertIn("Photos at this place", page)
+        self.assertIn(">Place on the map <", page)
+        self.assertIn(f'name="spot" value="{shared}"', page)
+        self.assertNotIn("elsewhere.jpg", page)
+
+        narrowed = self.json_response(self.get(f"/api/library/items?spot={shared}&scope=all&kind=video"))
+        self.assertEqual(narrowed["items"], [])
+
+        self.post("/api/collections/save", {"name": "A place", "query": f"spot={shared}&scope=all"}).close()
+        saved = self.json_response(self.get("/api/collections"))["collections"][0]
+        self.assertEqual(saved["query"]["spot"], [shared])
 
     def test_exact_duplicates_scope_lists_each_set_of_copies_together(self):
         from photo_index import scan_library
@@ -572,6 +591,18 @@ class ServerWorkflowTests(unittest.TestCase):
         self.assertEqual(none_match["sets"], 0)
         matching = self.json_response(self.post("/api/duplicates/keep-best/preview", {"kind": "image"}))
         self.assertEqual(matching["sets"], 1)
+
+    def test_keep_best_stays_at_the_map_place_in_view(self):
+        self.make_duplicate_set()
+        con = sqlite3.connect(self.database)
+        con.execute("UPDATE assets SET gps_latitude=10.123, gps_longitude=20.123")
+        con.commit()
+        con.close()
+
+        elsewhere = self.json_response(self.post("/api/duplicates/keep-best/preview", {"spot": "-30.5,40.5"}))
+        self.assertEqual(elsewhere["sets"], 0)
+        here = self.json_response(self.post("/api/duplicates/keep-best/preview", {"spot": "10.123,20.123"}))
+        self.assertEqual(here["sets"], 1)
 
     def make_duplicate_set(self):
         from photo_index import scan_library
