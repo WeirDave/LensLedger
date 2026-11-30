@@ -6,6 +6,10 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.66.1 — 2026-11-29
+
+- Photos chosen in **Exact duplicates** were grayed out, so the copies staying stood apart from the ones picked for the Review Bin.
+
 ## 1.66.0 — 2026-11-29
 
 - Fixed **Start LensLedger.cmd** sometimes doing nothing when double-clicked on a PC with Windows Terminal: the new tab could be lost as the first window closed.
