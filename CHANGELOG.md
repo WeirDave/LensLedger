@@ -6,6 +6,10 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.69.5 — 2026-11-30
+
+- A JPEG that got a sidecar file because its image data is incomplete was no longer written and listed again by every **Write outstanding tags** run. It was written again when its tags, the file or the sidecar file changed.
+
 ## 1.69.4 — 2026-11-30
 
 - On the **Publish photos** page, the lists of photos with something to report moved below the **Activity log**, so the log stayed in place while the lists grew.

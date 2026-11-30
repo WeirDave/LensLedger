@@ -3548,7 +3548,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <p>The <a href="/publish">Publish photos</a> page has one <strong>Write outstanding tags</strong> button. It writes everything LensLedger holds &mdash; auto-classified tags, typed tags, confirmed people, the subject, the description or any text found in the picture, and star ratings &mdash; into every photo that has changed since it was last written. People who have been named but not yet written are listed under <strong>Names waiting to be written</strong>, and their photos are written first.</p>
 <p>The button first checks which photos need writing. The check works from LensLedger&rsquo;s database without opening the photos, and <strong>Stop checking</strong> ends it. LensLedger then shows how many photos need writing and how many are already up to date, and writes nothing until the run is confirmed. If there is not enough room for the safety copies it says how short it is. The run shows progress and <strong>Stop writing</strong> stops it between photos, so nothing is left half-written. A photo changed by another program since the last scan is read again before it is written, so tags added there are kept.</p>
 <p>A caption or title that a camera or another program put in a photo is not erased. Text found in a picture is written as the caption only when the photo has no other caption and no description was saved or removed in LensLedger. A description or subject typed in LensLedger replaces the caption or title.</p>
-<p>Anything a file cannot carry is listed below the <strong>Activity log</strong> with the reason, with a <strong>Repair</strong> button beside a damaged JPEG that can be repaired. A file that cannot hold embedded tags at all gets a sidecar file beside it instead and is named as having done so.</p>
+<p>Anything a file cannot carry is listed below the <strong>Activity log</strong> with the reason, with a <strong>Repair</strong> button beside a damaged JPEG that can be repaired. A file that cannot hold embedded tags at all gets a sidecar file beside it instead and is named as having done so. A JPEG with incomplete image data gets a sidecar file the same way, and later runs leave it alone until its tags or the file change or the sidecar file is removed.</p>
 <h3>Garbled keywords</h3>
 <p>LensLedger versions before 1.57.1 could add garbled copies of accented names and keywords to photos, such as <code>Zo&Atilde;&laquo; Quill</code> beside <code>Zo&euml; Quill</code>, with further copies on later writes. When the database lists a photo that may hold one, the <a href="/publish">Publish photos</a> page shows a <strong>Garbled keywords</strong> card.</p>
 <ol>
@@ -6230,6 +6230,15 @@ class SearchHandler(BaseHTTPRequestHandler):
             return False
         return record.get("size") == stat.st_size and record.get("mtime_ns") == stat.st_mtime_ns
 
+    @staticmethod
+    def _embedding_refused_for(asset) -> str:
+        """The tags the photo could not be given at its last write, because it
+        is too damaged to embed them and got a sidecar file instead; else ""."""
+        try:
+            return json.loads(asset["tags_written"] or "{}").get("refused", "")
+        except ValueError:
+            return ""
+
     def _plan_tag_write(self, con, asset_id: int, write_mode: str, settings: dict,
                         read_files: bool = True) -> dict:
         """What writing this photo's tags would do. "action" is "skip" (Settings
@@ -6254,15 +6263,25 @@ class SearchHandler(BaseHTTPRequestHandler):
                 "embedded tags nor a sidecar file in Settings")}
         # Something still to be taken out of the file or put back means a write
         # whatever the last one recorded.
-        pending = bool(tag_queue.edits(con, asset_id)) or bool(con.execute(
+        edits = bool(tag_queue.edits(con, asset_id))
+        waiting = bool(con.execute(
             "SELECT 1 FROM text_data WHERE asset_id=? AND caption_state=?",
             (asset_id, DESCRIPTION_WAITING)).fetchone())
+        pending = edits or waiting
         if data is None:
-            if pending or not self._may_be_current(asset, path):
+            # A saved description stays waiting for a photo that refused it, so
+            # that a repaired photo is still given it.
+            if (edits or (waiting and not self._embedding_refused_for(asset))
+                    or not self._may_be_current(asset, path)):
                 return {**plan, "action": "write", "embedded_current": False}
             data = self._gather_write_tags_data(con, asset_id, read_file=False)
         fingerprint = self._write_tags_fingerprint(data, mode)
         if not pending and self._tags_already_written(data["asset"], fingerprint, path):
+            return {**plan, "action": "current"}
+        # Trying the same tags on the same damaged file would be refused again.
+        if (not edits and self._embedding_refused_for(data["asset"]) == fingerprint
+                and self._may_be_current(data["asset"], path)
+                and path.with_suffix(".xmp").is_file()):
             return {**plan, "action": "current"}
         # Only the sidecar choice changed since the last write: the tags inside
         # the photo are already these, so the photo is not rewritten or copied
@@ -6644,6 +6663,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 
         spare_copy = None
         sidecar_blocked = False
+        refused_for = ""
         if sidecar:
             try:
                 write_photo_sidecar(path, data)
@@ -6687,16 +6707,17 @@ class SearchHandler(BaseHTTPRequestHandler):
                                        refused=f"{refused}; {no_sidecar}")
                         return None
                 outcome["fell_back"] = f"{refused} — a sidecar file was written next to it instead"
+                refused_for = fingerprint
                 fingerprint = self._write_tags_fingerprint(data, "sidecar")
                 result = {"not_written": []}
             outcome["incomplete"].extend(
                 f"{item['category']} — {item['reason']}" for item in result["not_written"])
         stat = path.stat()
-        con.execute(
-            "UPDATE assets SET tags_written=? WHERE id=?",
-            (json.dumps({"fingerprint": fingerprint, "size": stat.st_size,
-                         "mtime_ns": stat.st_mtime_ns, "at": utc_now()}), asset_id),
-        )
+        record = {"fingerprint": fingerprint, "size": stat.st_size,
+                  "mtime_ns": stat.st_mtime_ns, "at": utc_now()}
+        if refused_for:
+            record["refused"] = refused_for
+        con.execute("UPDATE assets SET tags_written=? WHERE id=?", (json.dumps(record), asset_id))
         self._record_written(con, asset_id, token, data["edit_ids"])
         outcome["status"] = "current" if embedded_current else "written"
         return spare_copy

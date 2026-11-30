@@ -907,16 +907,19 @@ class TestWriteTagsEndpoint(unittest.TestCase):
             values.get("IPTC:Keywords")))
         self.assertEqual(Image.open(self.photo).tobytes(), pixels_before)
 
-    def test_write_all_tags_falls_back_to_a_sidecar_for_a_jpeg_with_no_end_marker(self):
+    def _remove_end_marker(self):
         """Image data that never reaches an end marker, followed by a maker
-        trailer: ExifTool cannot rewrite the file, so a sidecar is written."""
+        trailer: ExifTool cannot rewrite the file."""
         import struct
-        self._exiftool_or_skip()
         data = self.photo.read_bytes()
         self.assertTrue(data.endswith(b"\xff\xd9"))
         trailer = b"SEFH" + struct.pack("<III", 101, 0, 0)
         self.photo.write_bytes(data[:-2] + trailer + struct.pack("<I", len(trailer)) + b"SEFT")
         self._asset_id_for(self.photo)
+
+    def test_write_all_tags_falls_back_to_a_sidecar_for_a_jpeg_with_no_end_marker(self):
+        self._exiftool_or_skip()
+        self._remove_end_marker()
         self._seed_every_category()
         before = self.photo.read_bytes()
 
@@ -927,9 +930,54 @@ class TestWriteTagsEndpoint(unittest.TestCase):
         self.assertIn("sidecar", job["fell_back"][0]["error"])
         self.assertEqual(self.photo.read_bytes(), before)
         self.assertIn("sunset", self.photo.with_suffix(".xmp").read_text(encoding="utf-8"))
-        again = self._run_write_all_tags("embedded")
-        self.assertEqual([item["path"] for item in again["fell_back"]], [self.photo.name],
-                         "the next run tries again and still says so")
+        for rescan in (False, True):
+            if rescan:
+                self._asset_id_for(self.photo)
+            again = self._check_write_tags("embedded")
+            self.assertEqual((again["state"], again["needs_writing"]), ("complete", 0),
+                             "the sidecar holds these tags, so there is nothing to write")
+
+    def test_a_damaged_jpeg_is_written_again_when_there_is_something_new_to_do(self):
+        self._exiftool_or_skip()
+        self._remove_end_marker()
+        self._seed_every_category()
+        sidecar = self.photo.with_suffix(".xmp")
+        self._run_write_all_tags("embedded")
+
+        con = sqlite3.connect(self.database)
+        con.execute("UPDATE asset_annotations SET subject='Another subject'")
+        con.commit()
+        con.close()
+        changed_tags = self._run_write_all_tags("embedded")
+        self.assertEqual(len(changed_tags["fell_back"]), 1)
+        self.assertIn("Another subject", sidecar.read_text(encoding="utf-8"))
+
+        sidecar.unlink()
+        self.assertEqual(len(self._run_write_all_tags("embedded")["fell_back"]), 1)
+        self.assertTrue(sidecar.is_file())
+
+        Image.new("RGB", (32, 24), (24, 80, 140)).save(self.photo, quality=92)
+        repaired = self._run_write_all_tags("embedded")
+        self.assertEqual((repaired["fell_back"], repaired["written"]), ([], 1))
+
+    def test_a_saved_description_waits_for_a_damaged_jpeg_without_rewriting_its_sidecar(self):
+        self._exiftool_or_skip()
+        self._remove_end_marker()
+        self._seed_every_category()
+        con = sqlite3.connect(self.database)
+        con.execute("DELETE FROM text_data")
+        con.execute("INSERT INTO text_data(asset_id,caption,caption_state) VALUES (?,?,1)",
+                    (self.asset_id, "A typed description"))
+        con.commit()
+        con.close()
+
+        self._run_write_all_tags("embedded")
+
+        self.assertEqual(self._check_write_tags("embedded")["needs_writing"], 0)
+        Image.new("RGB", (32, 24), (24, 80, 140)).save(self.photo, quality=92)
+        self._run_write_all_tags("embedded")
+        self.assertEqual(self.photo_search._exiftool_values(self.photo).get("XMP-dc:Description"),
+                         "A typed description")
 
     def test_write_all_tags_embeds_in_png_webp_and_tiff(self):
         self._exiftool_or_skip()
