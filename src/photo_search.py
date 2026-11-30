@@ -3415,6 +3415,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <li>Click <strong>Publish</strong> to write the metadata</li>
 </ol>
 <p>The title comes from the photo&rsquo;s subject and the caption from the <strong>Description</strong> box. A photo with no subject keeps a title that a camera or another program put in it. Emptying a caption shown in the <strong>Description</strong> box removes it from the photo; a caption from another program that the box did not show stays.</p>
+<p>Text typed in the <strong>Description</strong> box reaches the photo only through <strong>Preview &amp; publish</strong>. Until then the browser keeps it, and a note under the box says it is not written yet. It is still there after a tag, subject or person change, after moving to another photo, and after reloading the page.</p>
 <h3>Automatic writing</h3>
 <p>With <a href="/settings#metadata-publishing">Write changes to photos automatically</a> on, which it is unless you turn it off, a change you make is written into the photo a few seconds after the last change to it: naming a face, adding or confirming a person, People review and its undo, renaming or merging people, adding, hiding or showing a tag, the subject, star ratings, and keeping the best of a set of duplicates. Labels from photo tagging, text found in pictures and folder tags picked up by a scan wait for <strong>Write outstanding tags</strong>, as do changes made while the setting was off or before it existed.</p>
 <ul>

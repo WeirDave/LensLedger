@@ -6,6 +6,11 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.66.2 — 2026-11-29
+
+- Fixed text typed in the **Description** box being erased by a subject, tag or person change, or by moving to another photo, before it was published.
+- A note under the box showed when the text had not yet been written into the photo.
+
 ## 1.66.1 — 2026-11-29
 
 - Photos chosen in **Exact duplicates** were grayed out, so the copies staying stood apart from the ones picked for the Review Bin.

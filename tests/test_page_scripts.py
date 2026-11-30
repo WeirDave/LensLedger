@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import isolated_data  # noqa: F401
+import json
 import re
 import shutil
 import subprocess
@@ -296,3 +297,62 @@ class VersionBadgeIsTheUpdateButton(unittest.TestCase):
         css = (WEB_JS.parent / "css" / "theme.css").read_text(encoding="utf-8")
         self.assertIn(".version.update-available", css)
         self.assertIn('.version[role="button"]', css)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is needed to run the viewer's own script")
+class TypedDescriptionIsKept(unittest.TestCase):
+    """Runs the real Description box functions from web/js/viewer.js."""
+
+    SCRIPT = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const body = src.slice(src.indexOf('const DRAFTS_KEY'), src.indexOf('async function selectAsset('));
+const kept = {};
+const localStorage = {getItem: k => kept[k] ?? null, setItem: (k, v) => { kept[k] = v }};
+const boxes = {publishDescription: {value: ''}, publishNote: {textContent: ''}};
+const $ = id => boxes[id];
+const currentLibrary = 'library';
+let currentDetail = null;
+const photo = (id, description = '') =>
+  ({id, filename: id + '.jpg', publishable: true, embedded_metadata: {description}});
+const out = [];
+const look = () => out.push([boxes.publishDescription.value, boxes.publishNote.textContent !== '']);
+eval(body + `
+const show = detail => { currentDetail = detail; showDescription(detail) };
+const type = text => { boxes.publishDescription.value = text; descriptionTyped() };
+show(photo(1)); type('A red kite'); look();
+show(photo(1)); look();
+show(photo(2, 'Harbour')); look();
+show(photo(1)); look();
+show(photo(2, 'Harbour')); type(''); show(photo(2, 'Harbour')); look();
+type('Harbour'); show(photo(2, 'Harbour at dusk')); look();
+show(photo(1, 'A red kite')); look();
+show(photo(1, 'Changed elsewhere')); look();
+`);
+console.log(JSON.stringify(out));
+"""
+
+    def test_text_survives_the_panel_being_redrawn_until_it_is_in_the_photo(self):
+        done = subprocess.run(["node", "-e", self.SCRIPT, str(WEB_JS / "viewer.js")],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), [
+            ["A red kite", True],          # typed
+            ["A red kite", True],          # redrawn after a tag or subject change
+            ["Harbour", False],            # another photo shows its own
+            ["A red kite", True],          # and coming back finds the text
+            ["", True],                    # an emptied box stays emptied
+            ["Harbour at dusk", False],    # typing the photo's own text keeps nothing
+            ["A red kite", False],         # the photo now holds it
+            ["Changed elsewhere", False],  # so the old text does not come back
+        ])
+
+    def test_the_box_is_filled_and_cleared_through_these_functions(self):
+        source = script("viewer.js")
+        select = source[source.index("async function selectAsset("):source.index("function updateNav()")]
+        self.assertIn("showDescription(d)", select)
+        self.assertNotIn("publishDescription", select)
+        self.assertIn("$('publishDescription').oninput=descriptionTyped", source)
+        publish = source[source.index("async function previewPublish()"):
+                         source.index("async function restorePublished()")]
+        self.assertLess(publish.index("api('/api/publish',"), publish.index("keepDescriptionDraft(shown,null)"))

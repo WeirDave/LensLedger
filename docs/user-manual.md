@@ -399,6 +399,8 @@ Publishing writes your subjects, people, tags, and descriptions back into the ph
 
 The title comes from the photo's subject and the caption from the **Description** box. A photo with no subject keeps a title that a camera or another program put in it. Emptying a caption shown in the **Description** box removes it from the photo; a caption from another program that the box did not show stays.
 
+Text typed in the **Description** box reaches the photo only through **Preview & publish**. Until then the browser keeps it, and a note under the box says it is not written yet. It is still there after a tag, subject or person change, after moving to another photo, and after reloading the page.
+
 ### Automatic writing
 
 With **Write changes to photos automatically** on under **Settings > Metadata publishing**, which it is unless you turn it off, a change you make is written into the photo a few seconds after the last change to it: naming a face, adding or confirming a person, People review and its undo, renaming or merging people, adding, hiding or showing a tag, the subject, star ratings, and keeping the best of a set of duplicates. Labels from photo tagging, text found in pictures and folder tags picked up by a scan wait for **Write outstanding tags**, as do changes made while the setting was off or before it existed.
