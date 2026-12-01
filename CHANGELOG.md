@@ -6,6 +6,11 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.69.6 — 2026-11-30
+
+- The note under **Sidecar (.xmp) files for** in Settings no longer said without exception that other apps read sidecar files. The note and the user manual said that Lightroom Classic reads sidecars for raw photos but generally only the tags inside a JPEG.
+- The user manual said that a JPEG with incomplete image data is listed without a **Repair** button.
+
 ## 1.69.5 — 2026-11-30
 
 - A JPEG that got a sidecar file because its image data is incomplete was no longer written and listed again by every **Write outstanding tags** run. It was written again when its tags, the file or the sidecar file changed.
