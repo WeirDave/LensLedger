@@ -389,6 +389,34 @@ class RenameRequestTests(ImportedFolderCase):
         with urllib.request.urlopen(self.base_url + "/" + query, timeout=10) as response:
             return response.read().decode("utf-8")
 
+    def page_data(self, query=""):
+        import html
+        import re
+
+        match = re.search(r'data-ll="([^"]*)"', self.main_page(query))
+        return json.loads(html.unescape(match.group(1)))
+
+    def test_an_open_page_can_tell_that_photos_were_added_after_it_opened(self):
+        opened_with = self.page_data()["newestPhoto"]
+        self.assertGreater(opened_with, 0)
+        self.assertEqual(self.get_folders()["newest_photo"], opened_with)
+
+        self.add_photos("2026-03-15 three.jpg")
+        self.scan()
+
+        self.assertGreater(self.get_folders()["newest_photo"], opened_with)
+        self.assertGreater(self.page_data()["newestPhoto"], opened_with)
+
+    def test_the_page_checks_for_new_photos_and_shows_them_after_a_folder_is_named(self):
+        from pathlib import Path
+
+        script = (Path(__file__).resolve().parents[1] / "web" / "js" / "viewer.js").read_text(encoding="utf-8")
+        self.assertIn("newest_photo", script)
+        named = script[script.index("async function nameFolders"):]
+        named = named[:named.index("// Meaning search lists only")]
+        self.assertLess(named.index("await checkUnnamedFolders()"), named.index("if(newPhotosWaiting){location.reload()"))
+        self.assertLess(named.index("if(newPhotosWaiting){location.reload()"), named.index("markFolders()"))
+
     def test_the_main_page_can_say_a_folder_needs_a_name(self):
         page = self.main_page()
         self.assertIn('id="folderNoticeName"', page)

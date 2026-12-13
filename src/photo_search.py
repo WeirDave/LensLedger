@@ -581,6 +581,12 @@ UNTAGGED_CLAUSE = """NOT EXISTS (
 )"""
 
 
+def newest_photo_id(con: sqlite3.Connection) -> int:
+    """The id of the most recently added photo. Photos are numbered as they are
+    found, so a page can tell that a scan has added more since it opened."""
+    return int(con.execute("SELECT COALESCE(MAX(id), 0) FROM assets").fetchone()[0])
+
+
 def count_untagged(con: sqlite3.Connection) -> int:
     return int(con.execute(
         f"SELECT COUNT(*) FROM assets a WHERE a.in_review_bin=0 AND {UNTAGGED_CLAUSE}"
@@ -3905,7 +3911,10 @@ class SearchHandler(BaseHTTPRequestHandler):
         catalogued = Path(self.db_path).is_file()
         folders = []
         waiting = {os.path.normcase(path): entry for path, entry in type(self).waiting_renames.items().items()}
+        newest = 0
         with self.db() if catalogued else contextlib.nullcontext() as con:
+            if con is not None:
+                newest = newest_photo_id(con)
             for record in records:
                 entry = waiting.get(os.path.normcase(str(record["folder"])))
                 folder = record["folder"].resolve()
@@ -3927,7 +3936,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                     # False once a name is saved and on its way.
                     "needs_name": record["needs_name"] and (entry is None or bool(entry.get("error"))),
                 })
-        self.send_json({"folders": folders, "busy": self._folder_rename_blockers()})
+        self.send_json({"folders": folders, "busy": self._folder_rename_blockers(), "newest_photo": newest})
 
     @classmethod
     def _libraries_holding(cls, folder: Path) -> list[tuple[Path, Path]]:
@@ -4438,11 +4447,13 @@ class SearchHandler(BaseHTTPRequestHandler):
         trash_count = 0
         unidentified_faces_count = 0
         untagged_count = 0
+        newest_photo = 0
         filter_people: list[dict] = []
         collection_count = 0
         years_in_library: list[tuple[int, int]] = []
         try:
             with self.db() as con:
+                newest_photo = newest_photo_id(con)
                 untagged_count = count_untagged(con)
                 years_in_library = year_counts(con)
                 filter_people = [dict(row) for row in con.execute(
@@ -4900,6 +4911,7 @@ class SearchHandler(BaseHTTPRequestHandler):
             },
             "page": page_number, "hasMore": has_more,
             "meaning": {"strong": meaning["strong"], "hidden": meaning["hidden"]},
+            "newestPhoto": newest_photo,
         })}>
 <a href="#stage" class="skip-nav">Skip to photos</a>
 <header role="banner"><div class="top"><button type="button" class="menu-toggle" id="menuToggle" aria-label="Open menu">☰</button><img src="/logo.png?v={APP_VERSION}" alt=""><div class="identity"><h1>{APP_NAME}</h1><div class="tagline">{APP_TAGLINE}</div></div><span class="summary">{html.escape(summary)} <span class="error-inline">{html.escape(error)}</span></span>{needs_tags_link}{keep_best_button}<button type="button" class="theme-toggle" aria-label="Toggle theme"></button><span class="version">v{APP_VERSION}</span></div>

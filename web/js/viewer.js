@@ -657,6 +657,8 @@ async function nameFolders(queue){
   }
   const toast=$('toast');toast.textContent=folderRenameMessage(saved);toast.classList.add('visible');setTimeout(()=>toast.classList.remove('visible'),6000);
   await checkUnnamedFolders();
+  // The photos were scanned after this page opened, so the list is out of date.
+  if(newPhotosWaiting){location.reload();return}
   markFolders();
   if(!inResults()&&selectedId)selectAsset(selectedId);
 }
@@ -733,9 +735,25 @@ let folderNoticeShown='';
 function foldersPutOff(){
   try{const saved=JSON.parse(localStorage.getItem(FOLDERS_PUT_OFF_KEY));return Array.isArray(saved)?saved:[]}catch(e){return[]}
 }
+// Photos a scan added after this page opened are not in its list.
+let newPhotosWaiting=false,newPhotosAnnounced=0;
+function noticeNewPhotos(newest){
+  if(!newest||newest<=(LL.newestPhoto||0))return;
+  newPhotosWaiting=true;
+  if(newest===newPhotosAnnounced)return;
+  newPhotosAnnounced=newest;
+  const t=$('toast');
+  t.replaceChildren(document.createTextNode('New photos have been added. '));
+  const b=document.createElement('button');b.textContent='Show them';b.onclick=()=>location.reload();
+  t.append(b);t.classList.add('visible');setTimeout(()=>t.classList.remove('visible'),15000);
+}
 async function checkUnnamedFolders(){
   let folders;
-  try{folders=(await fetch('/api/ingest/folders',{cache:'no-store'}).then(r=>r.json())).folders}catch(e){return}
+  try{
+    const reply=await fetch('/api/ingest/folders',{cache:'no-store'}).then(r=>r.json());
+    folders=reply.folders;
+    noticeNewPhotos(Number(reply.newest_photo));
+  }catch(e){return}
   if(!folders)return;
   // Headings are redrawn only when a folder changes, so a button keeps focus.
   const changed=JSON.stringify(folders)!==JSON.stringify(importedFolders);
