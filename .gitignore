@@ -42,3 +42,7 @@ folder-tags.csv
 release-artifacts/
 .aider*
 .impeccable/
+
+# Claude Code instructions, settings and worktrees (local only)
+.claude/
+CLAUDE.md
