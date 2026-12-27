@@ -431,7 +431,9 @@ def git_update(root: Path, log: Callable[[str], None] | None = None) -> dict[str
         )
 
     say("Fetching from GitHub…")
-    _run_git(["fetch", "--tags", "--prune", "origin"], root)
+    # --force: git refuses to replace a tag it already has, and fails the whole
+    # fetch, so a release tag moved on GitHub would end updates for good.
+    _run_git(["fetch", "--tags", "--force", "--prune", "origin"], root)
     tag = _latest_release_tag(root)
     if not tag:
         raise UpdateError("No release tags found on the remote.")

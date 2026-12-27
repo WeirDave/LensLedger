@@ -6,6 +6,10 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.69.8 — 2026-12-27
+
+- Updating a copy installed with git stopped with an error when a release tag had been replaced on GitHub. The update now takes the replaced tags and continues.
+
 ## 1.69.7 — 2026-12-12
 
 - Photos imported by Auto-import appeared on the main page only after the page was reloaded by hand. A page opened before the import finished kept its old list, including after the new folders were named.

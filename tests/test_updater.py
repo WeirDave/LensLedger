@@ -538,6 +538,27 @@ class GitUpdateTests(unittest.TestCase):
         self.assertFalse(result["changed"])
         self.assertEqual(_git(["rev-parse", "HEAD"], self.clone).stdout.strip(), head_before)
 
+    def test_updates_after_the_release_tags_were_replaced(self):
+        """A rewritten history gives every tag a new commit."""
+        seed = Path(self.temp.name) / "rewritten"
+        identity = ["-c", "user.email=t@t", "-c", "user.name=T"]
+        _write_version(seed, "0.9.0")
+        _git(["init", "--initial-branch=main"], seed)
+        for version in ("0.9.0", "0.9.1", "0.9.2"):
+            _write_version(seed, version)
+            _git(["add", "-A"], seed)
+            _git([*identity, "commit", "-m", f"rewritten {version}"], seed)
+            _git(["tag", f"v{version}"], seed)
+        _git(["remote", "add", "origin", str(self.origin)], seed)
+        pushed = _git(["push", "--force", "origin", "main", "--tags"], seed)
+        self.assertEqual(pushed.returncode, 0, pushed.stderr)
+
+        result = updater.git_update(self.clone)
+        self.assertEqual(result["new_version"], "0.9.2")
+        self.assertEqual(
+            _git(["rev-parse", "v0.9.0"], self.clone).stdout,
+            _git(["rev-parse", "v0.9.0"], seed).stdout)
+
     def test_tags_are_ordered_by_version_not_text(self):
         _git(["tag", "v0.9.10"], self.clone)
         _git(["tag", "v0.9.9"], self.clone)
