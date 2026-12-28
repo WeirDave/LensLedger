@@ -155,12 +155,15 @@ def _automatic(db_path: Path, kind: str) -> list[Path]:
     return [path for _stamp, path in sorted(found, reverse=True)]
 
 
-def ensure_recent(db_path: Path, on_start: Callable[[int], None] | None = None) -> Path | None:
+def ensure_recent(db_path: Path, on_start: Callable[[int], None] | None = None,
+                  new_version_only: bool = False) -> Path | None:
     """Take the daily copy if one is due: none from this version in the last day.
 
     So the first start of a new version copies the catalog before that version
     changes anything in it. A library with no photos recorded is not copied.
     `on_start` is called with the database's size in bytes before copying.
+    With `new_version_only`, a copy that is due only because a day has passed
+    is left for later.
     """
     source = Path(db_path)
     if not source.is_file() or not _photo_count(source):
@@ -168,8 +171,8 @@ def ensure_recent(db_path: Path, on_start: Callable[[int], None] | None = None) 
     for copy in _automatic(source, "daily")[:1]:
         match = _NAME.search(copy.name)
         made = dt.datetime.strptime(match["stamp"], "%Y%m%d-%H%M%S-%f")
-        if (match["version"] == f"v{APP_VERSION}"
-                and (dt.datetime.now() - made).total_seconds() < DAILY_EVERY_SECONDS):
+        recent = (dt.datetime.now() - made).total_seconds() < DAILY_EVERY_SECONDS
+        if match["version"] == f"v{APP_VERSION}" and (recent or new_version_only):
             return None
     if on_start:
         on_start(source.stat().st_size)

@@ -6,6 +6,12 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.69.10 — 2026-12-28
+
+- LensLedger started slowly on a computer with many Python packages, because every start read the file lists of all of them. It now reads only the packages it needs.
+- The daily copy of the database is made after LensLedger opens instead of before. The first start of a new version still makes its copy first.
+- The check at startup for photo writes that did not finish no longer looks through every write ever made.
+
 ## 1.69.9 — 2026-12-27
 
 - The LensLedger window stayed blank while the daily copy of the database was made at startup, which can take a minute or more with a large library. It now says that the copy is being made, how large the database is, and that LensLedger opens when it finishes.

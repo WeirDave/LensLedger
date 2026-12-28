@@ -73,6 +73,26 @@ class DailyCopies(CatalogBackupTestCase):
             clock.now.return_value = later
             self.assertIsNotNone(catalog_backups.ensure_recent(self.database))
 
+    def test_opening_leaves_a_daily_copy_for_later_but_not_a_new_versions(self):
+        catalog_backups.create(self.database, "daily")
+        later = dt.datetime.now() + dt.timedelta(hours=25)
+        with patch.object(catalog_backups.dt, "datetime", wraps=dt.datetime) as clock, \
+                patch.object(photo_search, "console_log"):
+            clock.now.return_value = later
+            photo_search._take_due_backup(self.database, opening=True)
+            self.assertEqual(len(self.copies("daily")), 1)
+            photo_search._take_due_backup(self.database)
+            self.assertEqual(len(self.copies("daily")), 2)
+            with patch.object(catalog_backups, "APP_VERSION", "999.0.0"):
+                photo_search._take_due_backup(self.database, opening=True)
+            self.assertEqual(len(self.copies("daily")), 3)
+
+    def test_unfinished_writes_are_found_without_reading_every_write(self):
+        plan = self.sql("""EXPLAIN QUERY PLAN
+            SELECT DISTINCT asset_id, relative_path FROM metadata_publications
+            WHERE completed_at IS NULL AND restored_at IS NULL AND asset_id IS NOT NULL""")
+        self.assertIn("idx_metadata_publications_unfinished", str(plan))
+
     def test_an_empty_or_missing_database_is_not_copied(self):
         self.assertIsNone(catalog_backups.ensure_recent(self.root / "not there.sqlite3"))
         self.sql("DELETE FROM assets")

@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import importlib.metadata
 import importlib.util
+import inspect
 import json
 import re
 import socket
@@ -102,13 +103,28 @@ def installed_version(name: str) -> str | None:
         return None
 
 
+def _modules_of(name: str) -> set[str]:
+    """The top-level modules a package installs.
+
+    importlib.metadata.packages_distributions() answers this too, but reads the
+    file list of every package installed, which takes seconds on each launch."""
+    try:
+        package = importlib.metadata.distribution(name)
+    except importlib.metadata.PackageNotFoundError:
+        return set()
+    declared = package.read_text("top_level.txt")
+    if declared:
+        return set(declared.split())
+    found = {
+        file.parts[0] if len(file.parts) > 1 else inspect.getmodulename(file.name)
+        for file in package.files or []
+    }
+    return {module for module in found if module and "." not in module and module != "__pycache__"}
+
+
 def importable(name: str) -> bool:
     """False when the package is registered but its modules are gone or unfindable."""
-    wanted = normalise(name)
-    modules = [
-        module for module, distributions in importlib.metadata.packages_distributions().items()
-        if wanted in {normalise(d) for d in distributions}
-    ]
+    modules = _modules_of(name)
     if not modules:
         return True
     try:

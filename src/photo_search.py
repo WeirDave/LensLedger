@@ -977,10 +977,14 @@ def create_verified_database_backup(db_path: Path) -> Path:
     return catalog_backups.create(db_path)
 
 
+_due_backup_lock = threading.Lock()
+
+
 def _take_due_backup(database, opening: bool = False) -> None:
     """The daily copy of the catalog, if one is due. A failure is reported and
     never stops what was about to happen. `opening` is the copy taken before the
-    page is available, when the window would otherwise stay blank."""
+    page is available: only a new version needs one there, and a daily copy
+    waits until LensLedger is open."""
     def announce(size: int) -> None:
         wait = (f" This can take a minute or more. {APP_NAME} opens when it finishes; "
                 "keep this window open.") if opening else ""
@@ -988,7 +992,9 @@ def _take_due_backup(database, opening: bool = False) -> None:
         console_log(f"Database backup: copying the database ({shown}).{wait}")
 
     try:
-        made = catalog_backups.ensure_recent(Path(database), on_start=announce)
+        # A scan and the hourly check can both find the same copy due.
+        with _due_backup_lock:
+            made = catalog_backups.ensure_recent(Path(database), on_start=announce, new_version_only=opening)
     except (OSError, ValueError, sqlite3.Error) as exc:
         console_log(f"Database backup: could not be taken — {exc}")
         return
@@ -1091,10 +1097,12 @@ def _settle_unfinished_writes(database, root) -> None:
 
 
 def _keep_backups_current(handler_class) -> None:
-    """Looks every hour, so a LensLedger left running still gets daily copies."""
+    """Looks soon after opening, then every hour, so a LensLedger left running
+    still gets daily copies."""
+    time.sleep(60)
     while True:
-        time.sleep(3600)
         _take_due_backup(handler_class.db_path)
+        time.sleep(3600)
 
 
 def _run_library_scan_job(handler_class, root, database, started_at):

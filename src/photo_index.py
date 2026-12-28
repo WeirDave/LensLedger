@@ -306,6 +306,10 @@ CREATE TABLE IF NOT EXISTS asset_full_hashes (
     sha256 TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_metadata_publications_asset ON metadata_publications(asset_id);
+-- Read at every start, to find writes that were cut off among all ever made.
+CREATE INDEX IF NOT EXISTS idx_metadata_publications_unfinished
+    ON metadata_publications(asset_id, relative_path)
+    WHERE completed_at IS NULL AND restored_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_review_bin_asset ON review_bin(asset_id);
 
 CREATE TABLE IF NOT EXISTS people (

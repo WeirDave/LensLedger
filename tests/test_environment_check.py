@@ -67,6 +67,14 @@ class RequirementsAreReadFromTheFile(unittest.TestCase):
         with patch.object(check, "installed_version", return_value="13.0.0"), patch.object(check, "importable", return_value=False):
             self.assertEqual(check.unmet_requirements(path), ["Pillow 13.0.0 is installed but cannot be loaded"])
 
+    def test_only_the_named_package_is_read(self):
+        with patch.object(check.importlib.metadata, "packages_distributions",
+                          side_effect=AssertionError("every installed package was read")):
+            self.assertIn("PIL", check._modules_of("Pillow"))
+            self.assertTrue(check.importable("Pillow"))
+            with patch.object(check.importlib.util, "find_spec", return_value=None):
+                self.assertFalse(check.importable("Pillow"))
+
     def test_this_environment_meets_the_real_requirements(self):
         self.assertEqual(check.unmet_requirements(), [])
 
