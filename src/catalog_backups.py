@@ -13,6 +13,8 @@ import hashlib
 import os
 import re
 import sqlite3
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 from app_paths import database_backup_root
@@ -20,6 +22,10 @@ from product import APP_VERSION
 
 BUSY_TIMEOUT_SECONDS = 30
 DAILY_EVERY_SECONDS = 24 * 3600
+# A copy carries this ending until it is complete and has passed its check.
+PARTIAL = ".partial"
+# An unfinished copy older than this was cut off, not still being written.
+ABANDONED_AFTER_SECONDS = 3600
 # How many of each automatic kind are kept for one library. Copies made by hand,
 # or before a merge, are never removed here.
 KEEP = {"daily": 7, "removal": 3, "import": 3, "restore": 3}
@@ -75,18 +81,47 @@ def create(db_path: Path, kind: str = "", spare: Path | None = None) -> Path:
     destination = (database_backup_root() / name).resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.relative_to(database_backup_root().resolve())
+    _remove_abandoned(source)
+    # Closing the window ends LensLedger with no chance to tidy up, so a copy
+    # only gets a backup's name once it is whole.
+    partial = destination.with_name(destination.name + PARTIAL)
     try:
-        _copy_database(source, destination)
-        if _integrity(destination) != "ok":
+        _copy_database(source, partial)
+        if _integrity(partial) != "ok":
             raise ValueError("database backup verification failed")
+        partial.replace(destination)
     except BaseException:
-        destination.unlink(missing_ok=True)
+        partial.unlink(missing_ok=True)
         raise
     if kind:
         for old in _automatic(source, kind)[KEEP[kind]:]:
             if spare is None or old.resolve() != Path(spare).resolve():
                 old.unlink(missing_ok=True)
     return destination
+
+
+def _journal(path: Path) -> Path:
+    return path.with_name(path.name + "-journal")
+
+
+def _remove_abandoned(source: Path) -> None:
+    """Delete copies of this database that were cut off part way.
+
+    Versions before 1.69.9 gave a copy its final name from the start; one of
+    those that was cut off still has SQLite's journal beside it.
+    """
+    oldest = time.time() - ABANDONED_AFTER_SECONDS
+    for path in list(database_backup_root().glob(f"{source.stem}-*")):
+        if not (path.name.endswith(PARTIAL)
+                or (path.name.startswith(_prefix(source) + "-")
+                    and path.name.endswith(".sqlite3") and _journal(path).exists())):
+            continue
+        try:
+            if path.stat().st_mtime < oldest:
+                path.unlink()
+                _journal(path).unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def is_damaged(path: Path) -> bool:
@@ -115,15 +150,17 @@ def _automatic(db_path: Path, kind: str) -> list[Path]:
         return []
     start = f"{_prefix(db_path)}-{kind}-"
     found = [(match["stamp"], path) for path in root.iterdir()
-             if path.name.startswith(start) and (match := _NAME.search(path.name))]
+             if path.name.startswith(start) and (match := _NAME.search(path.name))
+             and not _journal(path).exists()]
     return [path for _stamp, path in sorted(found, reverse=True)]
 
 
-def ensure_recent(db_path: Path) -> Path | None:
+def ensure_recent(db_path: Path, on_start: Callable[[int], None] | None = None) -> Path | None:
     """Take the daily copy if one is due: none from this version in the last day.
 
     So the first start of a new version copies the catalog before that version
     changes anything in it. A library with no photos recorded is not copied.
+    `on_start` is called with the database's size in bytes before copying.
     """
     source = Path(db_path)
     if not source.is_file() or not _photo_count(source):
@@ -134,6 +171,8 @@ def ensure_recent(db_path: Path) -> Path | None:
         if (match["version"] == f"v{APP_VERSION}"
                 and (dt.datetime.now() - made).total_seconds() < DAILY_EVERY_SECONDS):
             return None
+    if on_start:
+        on_start(source.stat().st_size)
     return create(source, "daily")
 
 
@@ -172,7 +211,7 @@ def listing(db_path: Path, library_root: Path) -> list[dict]:
     found = []
     for path in root.iterdir():
         match = _NAME.search(path.name)
-        if not match or not path.is_file():
+        if not match or not path.is_file() or _journal(path).exists():
             continue
         if match["kind"]:
             if not path.name.startswith(own + "-"):

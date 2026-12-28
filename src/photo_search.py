@@ -977,11 +977,18 @@ def create_verified_database_backup(db_path: Path) -> Path:
     return catalog_backups.create(db_path)
 
 
-def _take_due_backup(database) -> None:
+def _take_due_backup(database, opening: bool = False) -> None:
     """The daily copy of the catalog, if one is due. A failure is reported and
-    never stops what was about to happen."""
+    never stops what was about to happen. `opening` is the copy taken before the
+    page is available, when the window would otherwise stay blank."""
+    def announce(size: int) -> None:
+        wait = (f" This can take a minute or more. {APP_NAME} opens when it finishes; "
+                "keep this window open.") if opening else ""
+        shown = f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{max(1, round(size / 1e6))} MB"
+        console_log(f"Database backup: copying the database ({shown}).{wait}")
+
     try:
-        made = catalog_backups.ensure_recent(Path(database))
+        made = catalog_backups.ensure_recent(Path(database), on_start=announce)
     except (OSError, ValueError, sqlite3.Error) as exc:
         console_log(f"Database backup: could not be taken — {exc}")
         return
@@ -10827,7 +10834,7 @@ def main():
     database = (args.db or library_db_path(root)).resolve()
     associate_db_path(root, database)
     # Before anything opens it: a new version copies the catalog as the old one left it.
-    _take_due_backup(database)
+    _take_due_backup(database, opening=True)
     _settle_interrupted_moves(database)
     SearchHandler.root_given_at_launch = args.root is not None
     SearchHandler.current_library = (root, database); SearchHandler.csrf_token = secrets.token_urlsafe(32)

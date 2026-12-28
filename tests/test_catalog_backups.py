@@ -5,7 +5,9 @@ from __future__ import annotations
 import isolated_data  # noqa: F401
 import datetime as dt
 import json
+import os
 import sqlite3
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -15,6 +17,7 @@ from PIL import Image
 
 import catalog_backups
 import photo_index
+import photo_search
 import test_server
 from photo_index import scan_library
 
@@ -74,6 +77,52 @@ class DailyCopies(CatalogBackupTestCase):
         self.assertIsNone(catalog_backups.ensure_recent(self.root / "not there.sqlite3"))
         self.sql("DELETE FROM assets")
         self.assertIsNone(catalog_backups.ensure_recent(self.database))
+
+    def test_a_copy_cut_off_by_an_older_version_does_not_count_as_todays(self):
+        cut_off = catalog_backups.create(self.database, "daily")
+        cut_off.write_bytes(cut_off.read_bytes()[:4096])
+        journal = cut_off.with_name(cut_off.name + "-journal")
+        journal.write_bytes(b"x")
+
+        made = catalog_backups.ensure_recent(self.database)
+
+        self.assertIsNotNone(made)
+        self.assertEqual([item["name"] for item in self.copies("daily")], [made.name])
+        self.assertTrue(cut_off.exists(), "it may still be being written")
+        long_ago = time.time() - 2 * catalog_backups.ABANDONED_AFTER_SECONDS
+        os.utime(cut_off, (long_ago, long_ago))
+        catalog_backups.create(self.database, "daily")
+        self.assertFalse(cut_off.exists())
+        self.assertFalse(journal.exists())
+        self.assertTrue(made.exists())
+
+    def test_a_copy_has_no_backup_name_until_it_is_whole(self):
+        written = []
+        copy = catalog_backups._copy_database
+
+        def record(source, destination):
+            copy(source, destination)
+            written.append(destination)
+            self.assertEqual(self.copies("daily"), [])
+
+        with patch.object(catalog_backups, "_copy_database", record):
+            made = catalog_backups.ensure_recent(self.database)
+
+        self.assertTrue(written[0].name.endswith(catalog_backups.PARTIAL))
+        self.assertFalse(written[0].exists())
+        self.assertTrue(made.is_file())
+
+    def test_opening_says_that_it_is_copying_before_it_copies(self):
+        said = []
+
+        def copy(*_args):
+            self.assertIn("keep this window open", said[0])
+            return self.database
+
+        with patch.object(photo_search, "console_log", said.append), \
+                patch.object(catalog_backups, "create", copy):
+            photo_search._take_due_backup(self.database, opening=True)
+        self.assertEqual(len(said), 2)
 
 
 class RestoringACopy(CatalogBackupTestCase):

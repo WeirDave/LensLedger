@@ -6,6 +6,11 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.69.9 — 2026-12-27
+
+- The LensLedger window stayed blank while the daily copy of the database was made at startup, which can take a minute or more with a large library. It now says that the copy is being made, how large the database is, and that LensLedger opens when it finishes.
+- A database backup that was cut off, for example by closing the window, was counted as that day's backup, so no complete one was made. An unfinished copy is no longer counted or listed, and is removed later.
+
 ## 1.69.8 — 2026-12-27
 
 - Updating a copy installed with git stopped with an error when a release tag had been replaced on GitHub. The update now takes the replaced tags and continues.
