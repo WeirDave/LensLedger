@@ -3684,7 +3684,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <p>Access <a href="/settings">Settings</a> from the navigation menu. Each change on that page is saved as soon as it is made.</p>
 <h3>Photo libraries</h3>
 <p>Add, switch, relocate, or remove libraries. See <a href="#library-management">Library Management</a>.</p>
-<p><strong>Start LensLedger from a browser bookmark</strong> (Windows, on by default): drag the <strong>LensLedger</strong> link below this setting to the bookmarks toolbar, or make a bookmark with the address <code>lensledger:start</code>. The bookmark starts LensLedger, or opens its page if it is already running. The browser asks for permission the first time.</p>
+<p><strong>Start LensLedger from a browser bookmark</strong> (Windows, on by default): drag the <strong>LensLedger</strong> link below this setting to the bookmarks toolbar, or make a bookmark with the address <code>lensledger:start</code>. The bookmark starts LensLedger, or opens its page if it is already running. The browser asks for permission the first time. After moving LensLedger to another folder, start it once with <strong>Start LensLedger.cmd</strong> so that the bookmark works again. Turning the setting off removes the link from Windows.</p>
 <h3>Scan preferences</h3>
 <table>
 <tr><th>Setting</th><th>Range</th><th>Default</th><th>Description</th></tr>

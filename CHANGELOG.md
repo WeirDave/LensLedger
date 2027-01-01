@@ -6,6 +6,10 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.70.1 — 2027-01-01
+
+- The manual page in LensLedger now says that LensLedger must be started once after its folder is moved before the browser bookmark works again, and that turning the setting off removes the link from Windows.
+
 ## 1.70.0 — 2027-01-01
 
 - A browser bookmark can start LensLedger on Windows. Drag the **LensLedger** link under **Settings → Photo libraries → Start LensLedger from a browser bookmark** to the bookmarks toolbar, or make a bookmark with the address `lensledger:start`. If LensLedger is already running, the bookmark opens its page. The setting is on by default.
