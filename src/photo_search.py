@@ -79,6 +79,7 @@ from lensledger_updater import (check_for_update, is_managed_install, managed_in
                                 UpdateError)
 from metadata_reader import pixel_hash as _pixel_hash, read_embedded_metadata
 from video_frames import video_frame
+import browser_link
 import metadata_backups
 import catalog_backups
 import file_moves
@@ -2517,6 +2518,8 @@ class SearchHandler(BaseHTTPRequestHandler):
     dev_override: str = ""
     folder_watcher: FolderWatcher | None = None
     root_given_at_launch: bool = False
+    # Set at startup. Off for tests and test servers, which must leave the registry alone.
+    owns_browser_link: bool = False
 
     @classmethod
     def library_is_chosen(cls) -> bool:
@@ -3158,6 +3161,14 @@ class SearchHandler(BaseHTTPRequestHandler):
             + "</label>"
             for key, label, extensions in SIDECAR_FILE_TYPES
         )
+        browser_link_row = "" if not browser_link.supported() else (
+            '<div class="toggle-row toggle-row-spaced"><label class="toggle-switch"><input type="checkbox" id="browserLink"'
+            f'{" checked" if startup_cfg.get("browser_link", True) is not False else ""}>'
+            '<span class="slider"></span></label><label for="browserLink">Start LensLedger from a browser bookmark</label></div>\n'
+            f'<span class="hint hint-under-toggle">Drag this link to the bookmarks toolbar: <a href="{browser_link.LINK}">{APP_NAME}</a>. '
+            'The bookmark starts LensLedger, or opens its page if it is already running. '
+            'The browser asks for permission the first time.</span>\n'
+        )
         page = f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Settings — {APP_NAME}</title><link rel="icon" href="/favicon.png?v={APP_VERSION}"><link rel="stylesheet" href="{asset_url('css/theme.css')}"><link rel="stylesheet" href="{asset_url('css/settings.css')}">
 <link rel="stylesheet" href="{asset_url('css/confirm-dialog.css')}"><script src="{asset_url('js/confirm-dialog.js')}"></script><script src="{asset_url('js/theme.js')}"></script></head><body {bootstrap_attr({"csrf": self.csrf_token, "settings": settings, "libraries": libraries, "currentRoot": str(self.library_root), "models": AVAILABLE_MODELS})}><header><button type="button" class="menu-toggle" id="menuToggle" aria-label="Open menu">☰</button><img src="/logo.png?v={APP_VERSION}" alt=""><div><h1>Settings</h1><p>Configure LensLedger's behavior, libraries, and preferences</p></div><span class="spacer"></span><button type="button" class="theme-toggle" aria-label="Toggle theme"></button><span class="version">v{APP_VERSION}</span></header>
@@ -3166,7 +3177,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <section class="card" id="libraries"><h2>Photo libraries</h2><p>Manage your photo collections. Switch between libraries or add new ones.</p><div class="library-list" id="libraryList"></div><div class="library-actions"><button type="button" class="secondary" id="addLibrary">Add library…</button></div>
 <div class="toggle-row toggle-row-spaced"><label class="toggle-switch"><input type="checkbox" id="showLibraryPicker" {"checked" if startup_cfg.get("show_library_picker") else ""}><span class="slider"></span></label><label for="showLibraryPicker">Ask which library to open at startup</label></div>
 <div class="toggle-row toggle-row-spaced"><label class="toggle-switch"><input type="checkbox" id="terminalTab" {"checked" if startup_cfg.get("terminal_tab", True) is not False else ""}><span class="slider"></span></label><label for="terminalTab">Open the launcher in a Windows Terminal tab</label></div>
-<div class="toggle-row toggle-row-spaced"><label class="toggle-switch"><input type="checkbox" id="updatePackages" {"checked" if startup_cfg.get("update_packages", True) is not False else ""}><span class="slider"></span></label><label for="updatePackages">Keep pip and LensLedger&rsquo;s Python packages up to date (checked about once a week at startup)</label></div></section>
+{browser_link_row}<div class="toggle-row toggle-row-spaced"><label class="toggle-switch"><input type="checkbox" id="updatePackages" {"checked" if startup_cfg.get("update_packages", True) is not False else ""}><span class="slider"></span></label><label for="updatePackages">Keep pip and LensLedger&rsquo;s Python packages up to date (checked about once a week at startup)</label></div></section>
 <section class="card" id="scan-prefs"><h2>Scan preferences</h2>
 <div class="field"><label for="semanticBatchSize">Meaning search batch</label><input type="number" id="semanticBatchSize" min="1" max="128" value="{int(scan.get('semantic_batch_size', 16))}"><span class="hint">Images per CLIP encoding batch. Default: 16</span></div></section>
 <section class="card" id="meaning-search"><h2>Meaning search model</h2><div id="semanticSetupArea"><p id="semanticSetupMsg">Checking meaning search status…</p><div class="progress-bar" id="semanticInstallBarWrap" hidden><span id="semanticInstallBar"></span></div><div class="semantic-install-actions" id="semanticInstallActions"><button type="button" id="installSemantic">Set up meaning search</button></div></div><p class="model-intro" id="modelIntro" hidden>Choose the CLIP model for meaning search. Better models produce higher quality results but are larger and slower. Changing the model will re-index your photos on the next meaning search run. The selected model is downloaded automatically when you first run meaning search. You can delete unused models to reclaim disk space.</p><div class="model-list" id="modelList"></div></section>
@@ -3673,6 +3684,7 @@ class SearchHandler(BaseHTTPRequestHandler):
 <p>Access <a href="/settings">Settings</a> from the navigation menu. Each change on that page is saved as soon as it is made.</p>
 <h3>Photo libraries</h3>
 <p>Add, switch, relocate, or remove libraries. See <a href="#library-management">Library Management</a>.</p>
+<p><strong>Start LensLedger from a browser bookmark</strong> (Windows, on by default): drag the <strong>LensLedger</strong> link below this setting to the bookmarks toolbar, or make a bookmark with the address <code>lensledger:start</code>. The bookmark starts LensLedger, or opens its page if it is already running. The browser asks for permission the first time.</p>
 <h3>Scan preferences</h3>
 <table>
 <tr><th>Setting</th><th>Range</th><th>Default</th><th>Description</th></tr>
@@ -3879,7 +3891,18 @@ class SearchHandler(BaseHTTPRequestHandler):
                 pipeline.stop()
         if type(self).tag_writer:
             type(self).tag_writer.wake()
+        type(self).sync_browser_link(saved)
         self.send_json({"ok": True})
+
+    @classmethod
+    def sync_browser_link(cls, settings):
+        """Register or remove the lensledger: link, as the setting says."""
+        if not cls.owns_browser_link:
+            return
+        try:
+            browser_link.sync(settings["startup"].get("browser_link") is not False)
+        except OSError as exc:
+            console_log(f"The browser bookmark link could not be changed: {exc}")
 
     def watcher_status(self):
         watcher = type(self).folder_watcher
@@ -10856,6 +10879,12 @@ def main():
     # Only once the port is ours, so another running copy's write is left alone.
     _settle_unfinished_writes(database, root)
     settings = load_settings()
+    # Only the copy a Start file launched: the link belongs to the whole user
+    # account, and a test server must not take it over.
+    SearchHandler.owns_browser_link = (
+        browser_link.supported() and args.port == browser_link.PORT and not args.data_dir
+        and bool(os.environ.get("LENSLEDGER_RESTART_MARKER")))
+    SearchHandler.sync_browser_link(settings)
     watch_cfg = settings.get("watch", {})
     watcher = FolderWatcher(
         interval_minutes=int(watch_cfg["interval_minutes"]),

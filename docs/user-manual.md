@@ -564,9 +564,12 @@ Manage your library list: add, switch, relocate, or remove libraries. See [Libra
 | Setting | Default | Description |
 |---------|---------|-------------|
 | Open the launcher in a Windows Terminal tab | On | Start LensLedger in a tab of the Windows Terminal window already open. If the tab has not started after 15 seconds, it starts in the original window |
+| Start LensLedger from a browser bookmark | On | Windows only. Drag the **LensLedger** link below this setting to the bookmarks toolbar, or make a bookmark with the address `lensledger:start`. See below |
 | Keep pip and LensLedger's Python packages up to date | On | About once a week, at startup, update pip and the installed packages to the newest versions LensLedger supports |
 
 The weekly update runs only when LensLedger is not already running, and a failed update is retried the next day. Packages that have a graphics-card version, such as PyTorch, are updated from the download site their installed version came from, so an NVIDIA build is never replaced by the slower processor one. Python itself is not updated.
+
+The bookmark starts LensLedger, or opens its page if it is already running. The browser asks for permission the first time. The link belongs to the copy of LensLedger started most recently, so after moving LensLedger to another folder, start it once with **Start LensLedger.cmd**. Turning the setting off removes the link from Windows.
 
 ### Meaning search model
 

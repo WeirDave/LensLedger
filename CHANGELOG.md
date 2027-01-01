@@ -6,6 +6,10 @@ LensLedger uses semantic versioning: `MAJOR.MINOR.PATCH`.
 - **MINOR** — new backward-compatible features
 - **PATCH** — corrections and small backward-compatible improvements
 
+## 1.70.0 — 2027-01-01
+
+- A browser bookmark can start LensLedger on Windows. Drag the **LensLedger** link under **Settings → Photo libraries → Start LensLedger from a browser bookmark** to the bookmarks toolbar, or make a bookmark with the address `lensledger:start`. If LensLedger is already running, the bookmark opens its page. The setting is on by default.
+
 ## 1.69.10 — 2026-12-28
 
 - LensLedger started slowly on a computer with many Python packages, because every start read the file lists of all of them. It now reads only the packages it needs.

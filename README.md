@@ -103,6 +103,12 @@ started after 15 seconds, LensLedger starts in the original window. Turn the
 tab off under
 **Settings → Photo libraries → Open the launcher in a Windows Terminal tab**.
 
+On Windows, a browser bookmark can start LensLedger. After starting it once,
+open **Settings → Photo libraries → Start LensLedger from a browser bookmark**
+and drag the **LensLedger** link to the bookmarks toolbar, or make a bookmark
+with the address `lensledger:start`. If LensLedger is already running, the
+bookmark opens its page.
+
 ### Updates and rollback
 
 LensLedger checks for a newer GitHub release when the viewer opens and at most
